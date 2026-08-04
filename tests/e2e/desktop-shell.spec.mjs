@@ -62,6 +62,9 @@ test('exposes upload drop zone and file chooser entry point', async ({ page }) =
 test('shows a centered AI workbench with local and cloud model choices and a right inspector', async ({ page }) => {
   await page.locator('[data-testid="nav-assistant"]').click();
   await expect(page.locator('.assistant-shell')).toBeVisible();
+  await expect(page.locator('.assistant-history')).toBeVisible();
+  await expect(page.locator('.assistant-history-new')).toContainText('新建对话');
+  await expect(page.locator('.assistant-history-section')).toContainText('对话');
   await expect(page.locator('#assistant-model-choice')).toBeVisible();
   await expect(page.locator('#assistant-model-choice optgroup[label="本地模型"]')).toBeAttached();
   await expect(page.locator('#assistant-model-choice optgroup[label="云端模型"]')).toBeAttached();
