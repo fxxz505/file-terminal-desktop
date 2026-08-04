@@ -1003,3 +1003,15 @@ test('Codex-style workbench keeps files in a right inspector and offers local an
   assert.match(styles, /\.assistant-shell\{display:grid/);
   assert.match(styles, /\.inspector-open main\{margin-right:420px/);
 });
+
+test('AI workbench conversation history uses the expanded dark sidebar language', async () => {
+  const shell = await readFile(new URL('../src/main.ts', import.meta.url), 'utf8');
+  const styles = await readFile(new URL('../src/styles.css', import.meta.url), 'utf8');
+  assert.match(shell, /assistant-history-brand/);
+  assert.match(shell, /assistant-history-section/);
+  assert.match(shell, /assistant-history-new/);
+  assert.match(shell, /assistant-history-foot/);
+  assert.match(shell, /data-new-conversation/);
+  assert.match(styles, /\.assistant-history\{[^}]*background:#17212f/);
+  assert.match(styles, /\.assistant-history \.conversation-item\.active/);
+});
