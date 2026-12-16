@@ -3,6 +3,7 @@ name: Build and publish desktop update
 on:
   push:
     branches: ['**']
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
@@ -52,6 +53,7 @@ jobs:
           if-no-files-found: ignore
 
   release-windows:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     needs: verify
     runs-on: windows-latest
     steps:

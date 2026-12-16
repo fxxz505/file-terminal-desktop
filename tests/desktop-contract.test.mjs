@@ -207,9 +207,10 @@ test('release builds cache Rust artifacts while retaining signed updater publica
   assert.match(workflow, /uploadUpdaterJson:\s*true/);
 });
 
-test('each supported branch push publishes a strictly newer signed in-app update', async () => {
+test('branch pushes verify and only version tags or manual releases publish signed updates', async () => {
   const workflow = await readFile(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
   assert.match(workflow, /branches:\s*\['\*\*'\]/);
+  assert.ok(workflow.includes("if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')"));
   assert.match(workflow, /GITHUB_RUN_NUMBER/);
   assert.match(workflow, /needs:\s*verify/);
   assert.match(workflow, /TAURI_SIGNING_PRIVATE_KEY/);

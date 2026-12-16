@@ -57,7 +57,7 @@ type MetadataAuditEntry = { id: string; targetType: string; targetId: string; ac
 type StartupMode = { recoveryRequired: boolean; message?: string; dataDirectory: string; recoveryDirectory: string };
 type DataDirectoryStatus = { path: string; source: 'portable' | 'fresh_database'; portableAvailable: boolean; restartRequired: boolean };
 type ExecutionPreference = 'automatic' | 'local' | 'cloud';
-type View = 'workspace' | 'search' | 'assistant' | 'diagnostics' | 'settings' | 'about';
+type View = 'workspace' | 'search' | 'assistant' | 'tasks' | 'diagnostics' | 'settings' | 'about';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
 let status: RuntimeStatus = { modelInstalled: false, runtimeInstalled: false, modelPath: '', activeModelName: '默认模型' };
@@ -113,6 +113,7 @@ let localModels: LocalModel[] = [];
 let indexProgress: IndexProgress | null = null;
 let indexJobs: IndexJob[] = [];
 let searchPage = 0;
+let searchPageSize = 30;
 let searchTotal = 0;
 let searchFilter = '';
 let searchFolderFilter = '';
@@ -137,6 +138,9 @@ let mediaSettings: MediaSettings = { whisperModelPath: '', ocrLanguage: 'chi_sim
 let localTools: LocalToolStatus = { pdfText: true, ffmpeg: false, ocr: false, transcription: false, officeConverter: false };
 let diagnostics: IndexDiagnosticItem[] = [];
 let diagnosticStatus = '';
+let diagnosticFilter = '';
+let diagnosticRequest = 0;
+let taskRequest = 0;
 let backgroundTasks: BackgroundTask[] = [];
 let folderWatchStatuses: FolderWatchStatus[] = [];
 let managedDownloadResources: ManagedDownloadResource[] = [];
@@ -179,17 +183,17 @@ function diagnosticsPage() {
   const pending = diagnostics.filter(item => item.contentStatus === 'pending').length;
   const summary = `<div class="diagnostics-summary" aria-label="索引诊断汇总"><span>总计 ${diagnostics.length}</span><span>待处理 ${pending}</span><span class="summary-attention">需处理 ${failures.length}</span></div>`;
   const empty = `<section class="diagnostic-empty" role="status"><span class="empty-state-icon">${icons.file}</span><div><strong>还没有可诊断的资料</strong><p>接入资料夹后，这里会显示每个文件的正文、OCR、向量和缩略图处理状态。</p></div><div class="empty-actions"><button class="primary" type="button" data-view="workspace">前往资料空间</button><button class="quiet refresh-diagnostics" type="button">刷新状态</button></div></section>`;
-  return `<section class="single-panel panel diagnostics-page"><header><div class="page-header-copy"><small>INDEX DIAGNOSTICS</small><h2>索引处理状态</h2><span>只显示本机索引元数据，不会读取或导出正文。</span></div><div class="page-header-actions"><button class="quiet" id="refresh-diagnostics" type="button">刷新</button><button class="quiet" id="retry-failed-diagnostics" type="button" ${failures.length ? '' : 'disabled'}>重试失败项 (${failures.length})</button></div></header>${summary}<div class="diagnostic-filters"><label>状态筛选<select id="diagnostic-status"><option value="">全部状态</option><option value="failed">提取失败</option><option value="skipped">已跳过</option><option value="indexed">已索引</option><option value="pending">等待处理</option></select></label><button class="quiet" id="export-diagnostics" type="button">导出安全摘要</button></div>${diagnosticStatus ? `<p class="form-warning">${escapeHtml(diagnosticStatus)}</p>` : ''}<div class="diagnostic-list">${rows || empty}</div></section>`;
+  return `<section class="single-panel panel diagnostics-page"><header><div class="page-header-copy"><small>INDEX DIAGNOSTICS</small><h2>索引处理状态</h2><span>只显示本机索引元数据，不会读取或导出正文。</span></div><div class="page-header-actions"><button class="quiet" data-view="tasks">后台任务</button><button class="quiet" id="refresh-diagnostics" type="button">刷新</button><button class="quiet" id="retry-failed-diagnostics" type="button" ${failures.length ? '' : 'disabled'}>重试失败项 (${failures.length})</button></div></header>${summary}<div class="diagnostic-filters"><label>状态筛选<select id="diagnostic-status"><option value="">全部状态</option><option value="failed" ${diagnosticFilter === 'failed' ? 'selected' : ''}>提取失败</option><option value="skipped" ${diagnosticFilter === 'skipped' ? 'selected' : ''}>已跳过</option><option value="indexed" ${diagnosticFilter === 'indexed' ? 'selected' : ''}>已索引</option><option value="pending" ${diagnosticFilter === 'pending' ? 'selected' : ''}>等待处理</option></select></label><button class="quiet" id="export-diagnostics" type="button">导出安全摘要</button></div>${diagnosticStatus ? `<p class="form-warning">${escapeHtml(diagnosticStatus)}</p>` : ''}<div class="diagnostic-list">${rows || (diagnosticFilter ? '<p role="status">当前筛选下没有记录。</p>' : empty)}</div></section>`;
 }
 
 function tasksPage() {
-  const rows = backgroundTasks.map(task => `<article class="task-row"><div><b>${escapeHtml(task.taskType)} · ${escapeHtml(task.target)}</b><small>${escapeHtml(task.progress)} · ${escapeHtml(task.startedAt)}</small></div><span class="index-state ${escapeHtml(task.status)}">${escapeHtml(task.status)}</span><div>${task.supportsPause && task.status !== 'paused' ? `<button class="quiet pause-task" data-task-id="${escapeHtml(task.id)}">暂停</button>` : ''}${task.supportsPause && task.status === 'paused' ? `<button class="quiet resume-task" data-task-id="${escapeHtml(task.id)}">恢复</button>` : ''}${task.supportsCancel && ['queued','running'].includes(task.status) ? `<button class="quiet ${task.taskType.startsWith('download:') ? 'cancel-download-task' : 'cancel-task'}" data-task-id="${escapeHtml(task.id)}">取消</button>` : ''}${task.supportsRetry && ['failed','cancelled'].includes(task.status) ? `<button class="quiet ${task.taskType.startsWith('download:') ? 'retry-download-task' : 'retry-task'}" data-task-id="${escapeHtml(task.id)}">重试</button>` : ''}${task.error ? `<small>${escapeHtml(task.error)}</small>` : ''}</div></article>`).join('');
+  const rows = backgroundTasks.map(task => `<article class="task-row"><div><b>${escapeHtml(task.taskType)} · ${escapeHtml(task.target)}</b><small>${escapeHtml(task.progress)} · ${escapeHtml(task.startedAt)}</small></div><span class="index-state ${escapeHtml(task.status)}">${escapeHtml(task.status)}</span><div>${task.supportsPause && ['running','queued'].includes(task.status) ? `<button class="quiet pause-task" data-task-id="${escapeHtml(task.id)}">暂停</button>` : ''}${task.supportsPause && task.status === 'paused' ? `<button class="quiet resume-task" data-task-id="${escapeHtml(task.id)}">恢复</button>` : ''}${task.supportsCancel && ['queued','running'].includes(task.status) ? `<button class="quiet ${task.taskType.startsWith('download:') ? 'cancel-download-task' : 'cancel-task'}" data-task-id="${escapeHtml(task.id)}">取消</button>` : ''}${task.supportsRetry && ['failed','cancelled'].includes(task.status) ? `<button class="quiet ${task.taskType.startsWith('download:') ? 'retry-download-task' : 'retry-task'}" data-task-id="${escapeHtml(task.id)}">重试</button>` : ''}${task.error ? `<small>${escapeHtml(task.error)}</small>` : ''}</div></article>`).join('');
   const running = backgroundTasks.filter(task => task.status === 'running').length;
   const queued = backgroundTasks.filter(task => task.status === 'queued').length;
   const attention = backgroundTasks.filter(task => ['failed', 'cancelled', 'paused'].includes(task.status)).length;
   const summary = `<div class="tasks-summary" aria-label="后台任务汇总"><span>运行中 ${running}</span><span>等待中 ${queued}</span><span class="summary-attention">需处理 ${attention}</span></div>`;
   const empty = `<section class="task-empty" role="status"><span class="empty-state-icon">${icons.settings}</span><div><strong>当前没有后台任务</strong><p>索引、OCR、转写和模型下载开始后会显示在这里；支持暂停、取消或重试的操作也会一并提供。</p></div><div class="empty-actions"><button class="primary" type="button" data-view="workspace">前往资料空间</button><button class="quiet refresh-background-tasks" type="button">刷新状态</button></div></section>`;
-  return `<section class="single-panel panel tasks-page"><header><div class="page-header-copy"><small>BACKGROUND TASKS</small><h2>队列与下载状态</h2><span>仅展示真实持久化的索引、媒体和下载任务。</span></div><div class="page-header-actions"><button class="quiet" id="refresh-background-tasks" type="button">刷新</button></div></header>${summary}<div class="task-list" data-testid="task-list">${rows || empty}</div></section>`;
+  return `<section class="single-panel panel tasks-page"><header><div class="page-header-copy"><small>BACKGROUND TASKS</small><h2>队列与下载状态</h2><span>仅展示真实持久化的索引、媒体和下载任务。</span></div><div class="page-header-actions"><button class="quiet" data-view="diagnostics">返回诊断</button><button class="quiet" id="refresh-background-tasks" type="button">刷新</button></div></header>${summary}<div class="task-list" data-testid="task-list">${rows || empty}</div></section>`;
 }
 
 function sourceCitations(citations: SourceCitation[]) {
@@ -242,13 +246,13 @@ function mediaTasksPanel() {
 }
 
 function searchPanel() {
-  const previousDisabled = searchPage === 0 ? 'disabled' : '';
-  const nextDisabled = results.length === 0 || (searchPage + 1) * 30 >= searchTotal ? 'disabled' : '';
+  const previousDisabled = isWorking || searchPage === 0 ? 'disabled' : '';
+  const nextDisabled = isWorking || results.length === 0 || (searchPage + 1) * searchPageSize >= searchTotal ? 'disabled' : '';
   const folderOptions = folderRefs.map(folder => `<option value="${escapeHtml(folder.id)}" ${folder.id === searchFolderFilter ? 'selected' : ''}>${escapeHtml(folder.name)}</option>`).join('');
   const semanticNote = appliedSearchMode === 'semantic' ? '语义向量排序（完全本机）' : appliedSearchMode === 'embedding_fallback_fts' ? '未配置 embedding 模型，已回退 FTS' : '关键词 / FTS 搜索';
   const embeddingModel = embeddingModels.find(model => model.active);
   const progressText = embeddingProgress ? `正在建立向量索引：${embeddingProgress.completed}/${embeddingProgress.total}${embeddingProgress.failed ? `，失败 ${embeddingProgress.failed}` : ''}` : embeddingModel ? `当前 embedding：${escapeHtml(embeddingModel.displayName)}${embeddingModel.dimensions ? ` · ${embeddingModel.dimensions} 维` : ''}` : '未配置本地 embedding 模型';
-  return `<section class="single-panel panel"><header><div><small>LOCAL SEARCH</small><h2>本地搜索</h2></div><span class="local-chip">${icons.check} ${semanticNote}</span></header><div class="search-page"><h1>精确查找你的资料。</h1><p>输入名称、路径、备注、标签或已提取正文；不会发送到云端。</p><form id="search-form"><div class="large-search">${icons.search}<input data-testid="search-question" id="search-question" value="${escapeHtml(searchQuery)}" placeholder="例如：游戏、Steam、项目资料"><button type="submit" ${isWorking ? 'disabled' : ''}>搜索</button></div><div class="search-filters"><label>模式 <select id="search-mode"><option value="fts" ${searchMode === 'fts' ? 'selected' : ''}>关键词（FTS）</option><option value="semantic" ${searchMode === 'semantic' ? 'selected' : ''}>语义向量</option></select></label><label>标签 <input class="search-filter" id="search-filter" value="${escapeHtml(searchFilter)}" placeholder="例如：游戏"></label><label>资料夹 <select id="search-folder-filter"><option value="">全部资料夹</option>${folderOptions}</select></label><label>类型 <select id="search-type-filter"><option value="">文件和文件夹</option><option value="file" ${searchTypeFilter === 'file' ? 'selected' : ''}>仅文件</option><option value="folder" ${searchTypeFilter === 'folder' ? 'selected' : ''}>仅文件夹</option></select></label></div></form><section class="semantic-search"><b>本地语义检索</b><span>${progressText}</span><button class="quiet" id="register-embedding-model" ${isWorking ? 'disabled' : ''}>选择 embedding GGUF</button><button class="quiet" id="build-embedding-index" ${isWorking || !embeddingModel ? 'disabled' : ''}>建立 / 更新向量索引</button><button class="quiet" id="toggle-media-gallery">${mediaGalleryOpen ? '收起图库' : '图库浏览'}</button></section>${mediaGallery()}${mediaTasksPanel()}${resultRows('输入检索词后，结果会在这里显示真实路径。')}<div class="search-paging"><button class="quiet" id="search-page-previous" ${previousDisabled}>上一页</button><span>${searchTotal ? `第 ${searchPage + 1} 页，共 ${searchTotal} 项` : '暂无搜索结果'}</span><button class="quiet" id="search-page-next" ${nextDisabled}>下一页</button></div></div></section>`;
+  return `<section class="single-panel panel"><header><div><small>LOCAL SEARCH</small><h2>本地搜索</h2></div><span class="local-chip">${icons.check} ${semanticNote}</span></header><div class="search-page"><h1>精确查找你的资料。</h1><p>输入名称、路径、备注、标签或已提取正文；不会发送到云端。</p><form id="search-form"><div class="large-search">${icons.search}<input data-testid="search-question" id="search-question" aria-label="搜索资料" value="${escapeHtml(searchQuery)}" placeholder="例如：游戏、Steam、项目资料"><button type="submit" ${isWorking ? 'disabled' : ''}>搜索</button></div><div class="search-filters"><label>模式 <select id="search-mode"><option value="fts" ${searchMode === 'fts' ? 'selected' : ''}>关键词（FTS）</option><option value="semantic" ${searchMode === 'semantic' ? 'selected' : ''}>语义向量</option></select></label><label>标签 <input class="search-filter" id="search-filter" value="${escapeHtml(searchFilter)}" placeholder="例如：游戏"></label><label>资料夹 <select id="search-folder-filter"><option value="">全部资料夹</option>${folderOptions}</select></label><label>类型 <select id="search-type-filter"><option value="">文件和文件夹</option><option value="file" ${searchTypeFilter === 'file' ? 'selected' : ''}>仅文件</option><option value="folder" ${searchTypeFilter === 'folder' ? 'selected' : ''}>仅文件夹</option></select></label></div><button type="button" class="quiet" id="reset-search" ${isWorking ? 'disabled' : ''}>清空搜索与筛选</button></form><section class="semantic-search"><b>本地语义检索</b><span>${progressText}</span><button class="quiet" id="register-embedding-model" ${isWorking ? 'disabled' : ''}>选择 embedding GGUF</button><button class="quiet" id="build-embedding-index" ${isWorking || !embeddingModel ? 'disabled' : ''}>建立 / 更新向量索引</button><button class="quiet" id="toggle-media-gallery">${mediaGalleryOpen ? '收起图库' : '图库浏览'}</button></section>${mediaGallery()}${mediaTasksPanel()}${resultRows(!searchQuery ? '输入检索词后，结果会在这里显示真实路径。' : isWorking ? '正在搜索…' : error ? '搜索未完成，请重试。' : '没有匹配的资料，请更换关键词或放宽筛选条件。')}<div class="search-paging"><button class="quiet" id="search-page-previous" ${previousDisabled}>上一页</button><span>${searchTotal ? `第 ${searchPage + 1} 页，共 ${searchTotal} 项` : '暂无搜索结果'}</span><button class="quiet" id="search-page-next" ${nextDisabled}>下一页</button></div></div></section>`;
 }
 
 function conversationPage() {
@@ -454,6 +458,7 @@ function render() {
     workspace: { title: '资料空间', subtitle: '原文件留在原位置 · 索引存于本机', content: workspacePanel() },
     search: { title: '本地搜索', subtitle: '按名称、路径、备注和标签查询', content: searchPanel() },
     assistant: { title: 'AI 协作台', subtitle: '本地生成、云端协作与受控写入', content: assistantPanel() },
+    tasks: { title: '后台任务', subtitle: '索引、媒体与下载进度', content: activeView === 'tasks' ? tasksPage() : '' },
     diagnostics: { title: '索引诊断', subtitle: '查看正文、OCR、向量与缩略图的本机处理状态', content: diagnosticsPage() },
     settings: { title: '设置', subtitle: '界面与数据位置', content: settingsPage() },
     about: { title: '关于', subtitle: '版本、更新与应用信息', content: aboutPage() },
@@ -477,9 +482,42 @@ async function downloadManagedResource(resourceId: string) { isWorking = true; e
 async function retryDownloadTask(id: string) { await invoke('retry_download_task', { input: { id } }); await refreshBackgroundTasks(); }
 async function cancelDownloadTask(id: string) { await invoke('cancel_download_task', { input: { id } }); await refreshBackgroundTasks(); }
 async function deleteManagedResource(resourceId: string) { if (!window.confirm('仅删除资料终端下载并校验的副本。确定继续吗？')) return; isWorking = true; try { await invoke('delete_managed_download_resource', { input: { resourceId, confirmed: true } }); await refreshManagedResources(); } catch (reason) { formWarning = { target: 'media', message: String(reason) }; } finally { isWorking = false; render(); } }
-async function refreshDiagnostics(status = '') { diagnosticStatus = status; diagnostics = await invoke<IndexDiagnosticItem[]>('list_index_diagnostics', { input: { limit: 200 } }); render(); }
+async function refreshDiagnostics(status = '') {
+  const request = ++diagnosticRequest;
+  const items = await invoke<IndexDiagnosticItem[]>('list_index_diagnostics', {
+    input: { limit: 200, contentStatus: diagnosticFilter || undefined },
+  });
+  if (request !== diagnosticRequest) return;
+  diagnostics = items;
+  diagnosticStatus = status;
+  render();
+}
 async function retryDiagnostics(ids: string[]) { if (!ids.length || !window.confirm(`重试 ${ids.length} 个文件的正文提取？不会修改原文件。`)) return; isWorking = true; try { const retried = await invoke<number>('retry_index_diagnostics', { input: { itemIds: ids, confirmed: true } }); await refreshDiagnostics(`已重试 ${retried} 项。`); } catch (reason) { diagnosticStatus = String(reason); render(); } finally { isWorking = false; } }
-async function refreshBackgroundTasks() { backgroundTasks = await invoke<BackgroundTask[]>('list_background_tasks'); render(); }
+function showTaskError(reason: unknown) {
+  error = String(reason);
+  render();
+}
+
+async function refreshBackgroundTasks() {
+  const request = ++taskRequest;
+  const tasks = await invoke<BackgroundTask[]>('list_background_tasks');
+  if (request !== taskRequest) return;
+  backgroundTasks = tasks;
+  render();
+}
+
+async function retryTask(id: string) {
+  const task = backgroundTasks.find(item => item.id === id);
+  if (!task?.supportsRetry) return;
+  if (task.taskType === 'index') {
+    await resumeIndexJob(id);
+  } else {
+    const media = (await invoke<MediaTask[]>('list_media_tasks')).find(item => item.id === id);
+    if (!media) throw new Error('任务已失效，请重新选择原文件。');
+    await enqueueMediaTask(media.itemId, media.kind);
+  }
+  await refreshBackgroundTasks();
+}
 async function startFreshDatabase() {
   if (!window.confirm('将保留旧的加密数据库，并在 exe 同级目录创建一套新的空资料库。完成后需要重启应用。确定继续吗？')) return;
   isWorking = true; error = ''; render();
@@ -662,7 +700,47 @@ function scheduleEmbeddingUpdate() {
   }, 1_200);
 }
 async function removeFolderReference(folderId: string) { if (!window.confirm('仅移除软件内索引、备注和标签；不会删除原文件夹或其中任何文件。')) return; isWorking = true; error = ''; render(); try { await invoke('remove_folder_reference', { input: { folderId } }); if (activeFolder?.id === folderId) activeFolder = null; await loadFolderRefs(); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
-async function searchDocuments(page = 0) { if (!searchQuery) return; isWorking = true; error = ''; render(); try { const result = await invoke<SearchDocumentsResult>(searchMode === 'semantic' ? 'semantic_search' : 'search_documents', { input: { query: searchQuery, tag: searchFilter || undefined, folderId: searchFolderFilter || undefined, itemType: searchTypeFilter || undefined, page } }); results = result.items; searchTotal = result.total; searchPage = result.page; appliedSearchMode = result.searchMode; } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
+function clearSearchResults() {
+  results = [];
+  searchTotal = 0;
+  searchPage = 0;
+  appliedSearchMode = 'fts';
+  error = '';
+}
+
+function resetSearch() {
+  searchQuery = searchFilter = searchFolderFilter = searchTypeFilter = '';
+  searchMode = 'fts';
+  clearSearchResults();
+  render();
+  document.querySelector<HTMLInputElement>('#search-question')?.focus();
+}
+
+async function searchDocuments(page = 0) {
+  clearSearchResults();
+  if (!searchQuery) {
+    render();
+    document.querySelector<HTMLInputElement>('#search-question')?.focus();
+    return;
+  }
+  isWorking = true;
+  render();
+  try {
+    const result = await invoke<SearchDocumentsResult>(searchMode === 'semantic' ? 'semantic_search' : 'search_documents', {
+      input: { query: searchQuery, tag: searchFilter || undefined, folderId: searchFolderFilter || undefined, itemType: searchTypeFilter || undefined, page },
+    });
+    results = result.items;
+    searchTotal = result.total;
+    searchPage = result.page;
+    searchPageSize = result.pageSize;
+    appliedSearchMode = result.searchMode;
+  } catch (reason) {
+    error = String(reason);
+  } finally {
+    isWorking = false;
+    render();
+  }
+}
 async function registerEmbeddingModel() { const selected = await open({ multiple: false, directory: false, filters: [{ name: 'Embedding GGUF 模型', extensions: ['gguf'] }], title: '选择本地 embedding GGUF 模型' }); if (!selected || Array.isArray(selected)) return; isWorking = true; error = ''; render(); try { await invoke<EmbeddingModel>('register_embedding_model', { input: { path: selected } }); embeddingModels = await invoke<EmbeddingModel[]>('list_embedding_models'); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
 async function buildEmbeddingIndex() { isWorking = true; error = ''; render(); try { const progress = await invoke<EmbeddingIndexProgress>('build_embedding_index'); embeddingProgress = progress; embeddingModels = await invoke<EmbeddingModel[]>('list_embedding_models'); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
 async function buildMediaThumbnails() {
@@ -912,7 +990,7 @@ function bind() {
   document.querySelector('#close-preview')?.addEventListener('click', () => { preview = null; render(); });
   document.querySelector('#reveal-file')?.addEventListener('click', revealPreview);
   document.querySelector('#high-fidelity-office-preview')?.addEventListener('click', convertOfficePreview);
-  document.querySelectorAll<HTMLElement>('[data-view]').forEach(button => button.addEventListener('click', () => { activeView = button.dataset.view as View; if (activeView === 'diagnostics') refreshDiagnostics().catch(reason => { diagnosticStatus = String(reason); render(); }); else render(); }));
+  document.querySelectorAll<HTMLElement>('[data-view]').forEach(button => button.addEventListener('click', () => { activeView = button.dataset.view as View; if (activeView === 'tasks') refreshBackgroundTasks().catch(showTaskError); else if (activeView === 'diagnostics') refreshDiagnostics().catch(reason => { diagnosticStatus = String(reason); render(); }); else render(); }));
   document.querySelector('#import-folder')?.addEventListener('click', selectFolder); document.querySelector('#choose-folder')?.addEventListener('click', selectFolder); document.querySelector('#refresh')?.addEventListener('click', refreshStatus); document.querySelector('#download-runtime')?.addEventListener('click', () => provision('runtime')); document.querySelector('#download-model')?.addEventListener('click', () => provision('model'));
   document.querySelectorAll<HTMLElement>('[data-import-files]').forEach(button => button.addEventListener('click', chooseFilesForImport));
   const uploadDrop = document.querySelector<HTMLElement>('#file-upload-drop');
@@ -934,13 +1012,37 @@ function bind() {
   document.querySelectorAll<HTMLButtonElement>('.cancel-media-task').forEach(button => button.addEventListener('click', () => cancelMediaTask(button.dataset.taskId ?? '')));
   document.querySelector('#choose-whisper-model')?.addEventListener('click', chooseWhisperModel);
   document.querySelectorAll<HTMLButtonElement>('#refresh-diagnostics, .refresh-diagnostics').forEach(button => button.addEventListener('click', () => refreshDiagnostics().catch(reason => { diagnosticStatus = String(reason); render(); })));
+  document.querySelector<HTMLSelectElement>('#diagnostic-status')?.addEventListener('change', event => {
+    diagnosticFilter = (event.currentTarget as HTMLSelectElement).value;
+    refreshDiagnostics().catch(showTaskError);
+  });
+  document.querySelectorAll<HTMLButtonElement>('.retry-task').forEach(button => button.addEventListener('click', () => {
+    button.disabled = true;
+    retryTask(button.dataset.taskId ?? '').catch(showTaskError);
+  }));
   document.querySelector('#retry-failed-diagnostics')?.addEventListener('click', () => retryDiagnostics(diagnostics.filter(item => ['failed', 'skipped'].includes(item.contentStatus)).map(item => item.id)));
   document.querySelectorAll<HTMLButtonElement>('.retry-diagnostic').forEach(button => button.addEventListener('click', () => retryDiagnostics([button.dataset.itemId ?? ''])));
-  document.querySelector('#export-diagnostics')?.addEventListener('click', async () => { try { const report = await invoke<{ items: IndexDiagnosticItem[] }>('export_index_diagnostics', { input: { limit: 500 } }); diagnosticStatus = `已生成 ${report.items.length} 项不含正文的本机诊断摘要。`; render(); } catch (reason) { diagnosticStatus = String(reason); render(); } });
+  document.querySelector('#export-diagnostics')?.addEventListener('click', async () => {
+    try {
+      const report = await invoke<{ items: IndexDiagnosticItem[] }>('export_index_diagnostics', {
+        input: { limit: 500, contentStatus: diagnosticFilter || undefined },
+      });
+      const items = report.items.map(({ itemType, contentStatus, extractedChars, mediaStatus, embeddingStatus, thumbnailStatus }) =>
+        ({ itemType, contentStatus, extractedChars, mediaStatus, embeddingStatus, thumbnailStatus }));
+      const file = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), items }, null, 2)], { type: 'application/json' });
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(file);
+      link.download = 'index-diagnostics.json';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+      diagnosticStatus = `已请求导出 ${items.length} 项（最多 500 项），不含文件名、路径或正文。`;
+    } catch (reason) { diagnosticStatus = String(reason); }
+    render();
+  });
   document.querySelectorAll<HTMLButtonElement>('#refresh-background-tasks, .refresh-background-tasks').forEach(button => button.addEventListener('click', () => refreshBackgroundTasks().catch(reason => { error = String(reason); render(); })));
-  document.querySelectorAll<HTMLButtonElement>('.pause-task').forEach(button => button.addEventListener('click', () => pauseIndexJob(button.dataset.taskId ?? '').then(refreshBackgroundTasks)));
-  document.querySelectorAll<HTMLButtonElement>('.resume-task').forEach(button => button.addEventListener('click', () => resumeIndexJob(button.dataset.taskId ?? '').then(refreshBackgroundTasks)));
-  document.querySelectorAll<HTMLButtonElement>('.cancel-task').forEach(button => button.addEventListener('click', () => cancelMediaTask(button.dataset.taskId ?? '').then(refreshBackgroundTasks)));
+  document.querySelectorAll<HTMLButtonElement>('.pause-task').forEach(button => button.addEventListener('click', () => pauseIndexJob(button.dataset.taskId ?? '').then(refreshBackgroundTasks).catch(showTaskError)));
+  document.querySelectorAll<HTMLButtonElement>('.resume-task').forEach(button => button.addEventListener('click', () => resumeIndexJob(button.dataset.taskId ?? '').then(refreshBackgroundTasks).catch(showTaskError)));
+  document.querySelectorAll<HTMLButtonElement>('.cancel-task').forEach(button => button.addEventListener('click', () => cancelMediaTask(button.dataset.taskId ?? '').then(refreshBackgroundTasks).catch(showTaskError)));
   document.querySelectorAll<HTMLButtonElement>('.cancel-download-task').forEach(button => button.addEventListener('click', () => cancelDownloadTask(button.dataset.taskId ?? '').catch(reason => { error = String(reason); render(); })));
   document.querySelectorAll<HTMLButtonElement>('.retry-download-task').forEach(button => button.addEventListener('click', () => retryDownloadTask(button.dataset.taskId ?? '').catch(reason => { error = String(reason); render(); })));
   document.querySelector<HTMLFormElement>('#media-settings')?.addEventListener('submit', saveMediaSettings);
@@ -993,6 +1095,7 @@ function bind() {
   document.querySelector<HTMLFormElement>('#runtime-settings')?.addEventListener('submit', saveRuntimeSettings);
   document.querySelector('#run-environment-acceptance')?.addEventListener('click', runEnvironmentAcceptance);
   document.querySelector<HTMLFormElement>('#search-form')?.addEventListener('submit', event => { event.preventDefault(); searchQuery = document.querySelector<HTMLInputElement>('#search-question')?.value.trim() ?? ''; searchFilter = document.querySelector<HTMLInputElement>('#search-filter')?.value.trim() ?? ''; searchFolderFilter = document.querySelector<HTMLSelectElement>('#search-folder-filter')?.value ?? ''; searchTypeFilter = document.querySelector<HTMLSelectElement>('#search-type-filter')?.value ?? ''; searchMode = (document.querySelector<HTMLSelectElement>('#search-mode')?.value ?? 'fts') as 'fts' | 'semantic'; searchDocuments(0); });
+  document.querySelector('#reset-search')?.addEventListener('click', resetSearch);
   document.querySelector('#search-page-previous')?.addEventListener('click', () => searchDocuments(Math.max(0, searchPage - 1)));
   document.querySelector('#search-page-next')?.addEventListener('click', () => searchDocuments(searchPage + 1));
 }
@@ -1002,10 +1105,10 @@ document.addEventListener('click', () => { if (contextTarget) { contextTarget = 
 listen<DownloadProgress>('download-progress', event => { progress = event.payload; render(); }).catch(reason => { error = `无法接收下载进度：${String(reason)}`; render(); });
 listen<DownloadTask>('download-task-progress', event => { downloadTasks = [event.payload, ...downloadTasks.filter(task => task.id !== event.payload.id)].slice(0, 100); refreshBackgroundTasks().catch(() => render()); }).catch(reason => { error = `无法接收下载任务状态：${String(reason)}`; render(); });
 listen<IndexProgress>('index-progress', event => { indexProgress = event.payload; render(); if (event.payload.phase === 'complete') window.setTimeout(() => { indexProgress = null; render(); }, 1_500); }).catch(reason => { error = `无法接收索引进度：${String(reason)}`; render(); });
-listen<IndexJob>('index-job-progress', event => { const next = event.payload; indexJobs = [...indexJobs.filter(job => job.id !== next.id && job.status !== 'completed'), next].filter(job => job.status !== 'completed'); if (next.status === 'completed') { loadFolderRefs().then(render); scheduleEmbeddingUpdate(); } render(); }).catch(reason => { error = `无法接收索引任务：${String(reason)}`; render(); });
+listen<IndexJob>('index-job-progress', event => { const next = event.payload; indexJobs = [...indexJobs.filter(job => job.id !== next.id && job.status !== 'completed'), next].filter(job => job.status !== 'completed'); if (next.status === 'completed') { loadFolderRefs().then(render); scheduleEmbeddingUpdate(); } if (activeView === 'tasks') refreshBackgroundTasks().catch(showTaskError); else render(); }).catch(reason => { error = `无法接收索引任务：${String(reason)}`; render(); });
 listen<FolderChangeDetected>('folder-change-detected', event => { scheduleFolderRefresh(event.payload); }).catch(reason => { error = `无法接收文件夹变动：${String(reason)}`; render(); });
 listen<EmbeddingIndexProgress>('embedding-index-progress', event => { embeddingProgress = event.payload; render(); }).catch(reason => { error = `无法接收向量索引进度：${String(reason)}`; render(); });
-listen<MediaTask>('media-task-progress', event => { mediaTasks = [event.payload, ...mediaTasks.filter(task => task.id !== event.payload.id)].slice(0, 100); render(); }).catch(reason => { error = `无法接收媒体任务状态：${String(reason)}`; render(); });
+listen<MediaTask>('media-task-progress', event => { mediaTasks = [event.payload, ...mediaTasks.filter(task => task.id !== event.payload.id)].slice(0, 100); if (activeView === 'tasks') refreshBackgroundTasks().catch(showTaskError); else render(); }).catch(reason => { error = `无法接收媒体任务状态：${String(reason)}`; render(); });
 getCurrentWindow().onDragDropEvent(event => {
   if (event.payload.type !== 'drop') return;
   const paths = event.payload.paths;

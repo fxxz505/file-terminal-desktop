@@ -26,7 +26,16 @@ async function installTauriMock(page) {
       transformCallback: () => callbackId++,
       unregisterCallback: () => {},
       convertFileSrc: path => path,
-      invoke: async (command) => {
+      invoke: async (command, args) => {
+        if (command === 'list_background_tasks') return [{ id: 'job', taskType: 'index', target: '演示', status: defaults.jobStatus || 'failed', progress: '1/2', startedAt: '10:00', supportsRetry: true }];
+        if (command === 'resume_index_job' && args.input.id === 'job') defaults.jobStatus = 'queued';
+        if (command === 'export_index_diagnostics') return { items: [{ name: 'private', path: 'D:/private', contentStatus: args.input.contentStatus }] };
+        if (command === 'search_documents') {
+          const { query, page } = args.input;
+          const item = { id: 'a', name: `资料${page}`, path: 'D:/a', score: 1, cloudPolicy: 'local_only', displayPath: 'a', tags: [], note: '', contentStatus: 'indexed' };
+          const total = query === '资料' ? 2 : 0;
+          return { items: total ? [item] : [], total, page, pageSize: 1, searchMode: 'fts' };
+        }
         const name = String(command).includes('|') ? String(command).split('|').pop() : command;
         if (name === 'register_listener' || name === 'listen') return callbackId++;
         if (Object.prototype.hasOwnProperty.call(defaults, name)) return defaults[name];
@@ -41,6 +50,29 @@ test.beforeEach(async ({ page }) => {
   await installTauriMock(page);
   await page.goto('/');
   await expect(page.locator('[data-testid="nav-workspace"]')).toBeVisible();
+});
+
+test('search respects page size and clears stale results and filters', async ({ page }) => {
+  await page.getByTestId('nav-search').click();
+  const input = page.getByTestId('search-question');
+  await page.locator('#search-filter').fill('标签');
+  await input.fill('资料');
+  await input.press('Enter');
+  await expect(page.locator('.result > b')).toHaveText('资料0');
+  await page.locator('#search-page-next').click();
+  await expect(page.locator('.result > b')).toHaveText('资料1');
+  await expect(page.locator('#search-page-next')).toBeDisabled();
+  await input.fill('  ');
+  await input.press('Enter');
+  await expect(page.locator('.result')).toHaveCount(0);
+  await expect(page.locator('#search-page-previous')).toBeDisabled();
+  await input.fill('无匹配');
+  await input.press('Enter');
+  await expect(page.locator('.result-placeholder')).toContainText('没有匹配');
+  await page.locator('#reset-search').click();
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue('');
+  await expect(page.locator('#search-filter')).toHaveValue('');
 });
 
 test('navigates across core desktop views', async ({ page }) => {
@@ -69,4 +101,21 @@ test('shows a centered AI workbench with local and cloud model choices and a rig
   await expect(page.locator('#assistant-model-choice optgroup[label="本地模型"]')).toBeAttached();
   await expect(page.locator('#assistant-model-choice optgroup[label="云端模型"]')).toBeAttached();
   await expect(page.locator('.right-inspector')).toContainText('在此查看文件');
+});
+
+test('diagnostics exports only safe fields and retries failed indexing', async ({ page }) => {
+  await page.getByTestId('nav-diagnostics').click();
+  await page.locator('#diagnostic-status').selectOption('failed');
+  await expect(page.getByText('当前筛选下没有记录。')).toBeVisible();
+  const pending = page.waitForEvent('download');
+  await page.locator('#export-diagnostics').click();
+  const download = await pending;
+  const { readFile } = await import('node:fs/promises');
+  const report = JSON.parse(await readFile(await download.path(), 'utf8'));
+  expect(report.items).toEqual([{ contentStatus: 'failed' }]);
+  await page.locator('[data-view="tasks"]').click();
+  await page.locator('.retry-task').click();
+  await expect(page.getByTestId('task-list')).toContainText('queued');
+  await page.getByText('返回诊断').click();
+  await expect(page.locator('#diagnostic-status')).toHaveValue('failed');
 });
