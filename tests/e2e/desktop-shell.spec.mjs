@@ -119,3 +119,55 @@ test('diagnostics exports only safe fields and retries failed indexing', async (
   await page.getByText('返回诊断').click();
   await expect(page.locator('#diagnostic-status')).toHaveValue('failed');
 });
+
+test('hybrid collaboration preserves drafts, confirms the exact preview and isolates conversations', async ({page}) => {
+  await page.evaluate(() => {
+    const original = window.__TAURI_INTERNALS__.invoke;
+    const run = { id:'one', conversationId:'a', route:'cloud_needs_confirmation', status:'awaiting_confirmation', requestPreview:'public only', sourceCount:1, restrictedSourceCount:2, redactionCount:1, reason:'审阅',feedback:'等待确认',sourceCitations:[] };
+    window.sent = [];
+    window.__TAURI_INTERNALS__.invoke = async (command,args) => {
+      if(command==='prepare_agent_run') { window.request=args.input; return run; }
+      if(command==='list_task_cards') return [{id:'one',question:'生成网页',updatedAt:'2026-01-01 00:00',status:run.status}];
+      if(command==='open_task_card') return run;
+      if(['ask_assistant','list_conversation_messages','list_agent_events'].includes(command))return [];
+      if(command==='prepare_ai_output')return {workspaceId:'w',displayPath:'demo'};
+      if(command==='run_cloud_collaboration'){
+        window.sent.push(args.confirmedPreview);
+        run.status='awaiting_approval';
+        run.cloudAdvice={answer:'完成',files:[{pathHint:'index.html',content:'<h1>仅预览</h1>',purpose:'首页'}],uncertainties:[]};
+        return run;
+      }
+      return original(command,args);
+    };
+  });
+  await page.getByTestId('nav-assistant').click();
+  await page.locator('#question').fill('生成网页');
+  await page.locator('#assistant-model-choice').selectOption('hybrid');
+  await expect(page.locator('#question')).toHaveValue('生成网页');
+  await page.locator('#question').press('Control+Enter');
+  await expect(page.locator('#cloud-confirm')).toBeEnabled();
+  expect(await page.evaluate(()=>window.request)).toMatchObject({executionPreference:'hybrid',includeHistory:false});
+  expect(await page.evaluate(()=>window.sent)).toEqual([]);
+  await page.locator('#cloud-confirm').click();
+  await expect(page.locator('#approve-agent-step')).toBeEnabled();
+  expect(await page.evaluate(()=>window.sent)).toEqual(['public only']);
+  await page.locator('.candidate-files summary').click();
+  await expect(page.locator('.candidate-files pre')).toHaveText('<h1>仅预览</h1>');
+  await page.locator('[data-new-conversation]').click();
+  await expect(page.locator('#approve-agent-step')).toHaveCount(0);
+  await page.locator('[data-history=tasks]').click();
+  await page.locator('[data-card=one]').click();
+  await expect(page.locator('#approve-agent-step')).toBeEnabled();
+  expect(await page.evaluate(()=>window.sent)).toHaveLength(1);
+});
+
+test('desktop composer remains readable and reachable on a laptop',async({page})=>{
+  await page.getByTestId('nav-assistant').click();
+  for (const width of [1440,1024]) {
+    await page.setViewportSize({width,height:900});
+    const area=await page.locator('#question').boundingBox();
+    expect(area.width).toBeGreaterThan(360);
+    await expect(page.locator('#ask-form button[type=submit]')).toBeInViewport();
+    await expect(page.locator('.topbar .import')).toBeInViewport();
+  }
+});

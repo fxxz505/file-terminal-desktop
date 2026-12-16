@@ -32,7 +32,7 @@ type Conversation = { id: string; title: string; providerId?: string; updatedAt:
 type ConversationMessage = { id: string; conversationId: string; role: 'user' | 'assistant' | 'system'; source: 'local' | 'cloud' | 'system'; content: string; parsedReply?: ParsedReply; createdAt: string };
 type SourceCitation = { id: string; name: string; path: string; displayPath: string; reason: string };
 type CloudAdvice = { answer: string; assumptions: string[]; files: Array<{ pathHint: string; content: string; purpose: string }>; steps: Array<{ id: string; instruction: string; requestedTool?: string; risk: string }>; uncertainties: string[] };
-type AgentRun = { id: string; route: 'local' | 'cloud_auto' | 'cloud_needs_confirmation' | 'blocked'; reason: string; providerId?: string; cloudSentAutomatically: boolean; sourceCount: number; restrictedSourceCount: number; redactionCount: number; status: string; packagePreview: string; requestPreview: string; feedback: string; advice?: string; cloudAdvice?: CloudAdvice; sourceCitations: SourceCitation[]; conversationId?: string };
+type AgentRun = { matches?: Result[]; id: string; route: 'local' | 'cloud_auto' | 'cloud_needs_confirmation' | 'blocked'; reason: string; providerId?: string; cloudSentAutomatically: boolean; sourceCount: number; restrictedSourceCount: number; redactionCount: number; status: string; packagePreview: string; requestPreview: string; feedback: string; advice?: string; cloudAdvice?: CloudAdvice; sourceCitations: SourceCitation[]; conversationId?: string };
 type WorkspaceActionResult = { status: string; writtenFiles: string[]; output: string };
 type SensitiveRule = { id: string; name: string; pattern: string; enabled: boolean };
 type AgentEvent = { id: string; runId: string; status: string; message: string; createdAt: string };
@@ -56,7 +56,7 @@ type SensitiveFinding = { itemId: string; name: string; displayPath: string; cat
 type MetadataAuditEntry = { id: string; targetType: string; targetId: string; action: string; oldPolicy?: string; newPolicy?: string; createdAt: string };
 type StartupMode = { recoveryRequired: boolean; message?: string; dataDirectory: string; recoveryDirectory: string };
 type DataDirectoryStatus = { path: string; source: 'portable' | 'fresh_database'; portableAvailable: boolean; restartRequired: boolean };
-type ExecutionPreference = 'automatic' | 'local' | 'cloud';
+type ExecutionPreference = 'hybrid' | 'automatic' | 'local' | 'cloud';
 type View = 'workspace' | 'search' | 'assistant' | 'tasks' | 'diagnostics' | 'settings' | 'about';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
@@ -365,6 +365,44 @@ function defaultCloudDisplayName(baseUrl: string) {
   catch { return '云端 AI 服务'; }
 }
 
+type TaskCard = { id: string; question: string; status: string; updatedAt: string; conversationId: string; canReview: boolean };
+let taskCards: TaskCard[] = [];
+let taskMode = false;
+let shareHistory = false;
+let draftQuestion = '';
+const taskLabels: Record<string,string> = {
+  local_complete: '本地已完成', cloud_complete: '云端已回答', running_local: '本地分析中', running_cloud: '云端处理中',
+  needs_cloud_assistance: '等待协作', awaiting_confirmation: '等待外发确认', awaiting_approval: '待审阅文件', approved: '待写入',
+  check_failed: '验证未通过', check_complete: '验证通过', review_failed: '预检未通过', interrupted: '已中断', cancelled: '已取消',
+  local_only: '仅本地检索', files_written: '文件已写入', prepared: '准备就绪', awaiting_local_execution: '等待本地执行',
+  cloud_failed: '云端未完成', repair_complete: '修复完成', repairing_cloud: '云端修复中', failed: '任务失败',
+};
+function taskLabel(value: string) { return escapeHtml(taskLabels[value] ?? value); }
+function taskPlan(run: AgentRun) {
+  const files = run.cloudAdvice?.files ?? [];
+  const provider = cloudProviders.find(item => item.providerId === run.providerId);
+  return `<header class="task-heading"><strong>${taskLabel(run.status)}</strong><span>${run.route.startsWith('cloud') ? escapeHtml(provider ? `${provider.displayName} · ${provider.model}` : '云端协作') : '本地任务'}</span></header>
+    <div class="handoff"><span>本地检索</span><span>${run.route.startsWith('cloud') ? '云端协作' : '本机处理'}</span><span>结果审阅</span></div>
+    <p>${escapeHtml(run.reason)}</p>
+    ${files.length ? `<section class="candidate-files"><b>文件方案 · ${files.length} 项</b>${files.map(file => `<details><summary>${escapeHtml(file.pathHint)} · ${file.content.length} 字符</summary><p>${escapeHtml(file.purpose)}</p><pre>${escapeHtml(file.content)}</pre></details>`).join('')}</section>` : ''}`;
+}
+function resetTask() {
+  shareHistory=false;
+  agentRun = null; agentEvents = []; agentEvidenceReport = null; workspaceAction = null; error = ''; results = [];
+}
+async function showTask(id: string) {
+  if (isWorking) return;
+  resetTask(); aiOutputTarget = null; isWorking = true; draftQuestion = ''; render();
+  try {
+    const run = await invoke<AgentRun>('open_task_card', { input: { runId: id } });
+    aiOutputTarget = await invoke<AiOutputTarget|null>('task_workspace',{input:{runId:id}});
+    activeConversationId = run.conversationId ?? null;
+    agentEvents = await invoke<AgentEvent[]>('list_agent_events', { input: { runId: id } });
+    await loadConversationHistory();
+    agentRun = run; results=run.matches ?? [];
+  } catch (reason) { error = String(reason); } finally { isWorking = false; render(); }
+}
+async function refreshCards() { taskCards = await invoke<TaskCard[]>('list_task_cards') ?? []; }
 function assistantPanel() {
   const outputText = aiOutputTarget ? `本次工作区：${escapeHtml(aiOutputTarget.displayPath)}` : aiOutputFolder ? `下次写入：${escapeHtml(displayPath(aiOutputFolder))}` : '未指定时保存到软件的 AI Outputs 文件夹';
   const workspaceActions = aiOutputTarget ? `<div class="workspace-output-actions"><button class="quiet" id="open-ai-output-folder">在软件中查看输出文件夹</button><button class="quiet" id="reveal-ai-output-folder">在资源管理器中打开</button></div>` : '';
@@ -375,13 +413,19 @@ function assistantPanel() {
         ? `<button class="primary" id="cloud-confirm" ${isWorking ? 'disabled' : ''}>确认发送脱敏请求</button>`
         : `<button class="quiet" data-view="settings">前往云端 AI 配置</button>`
     : '';
-  const taskControls = !agentRun ? '' : `<div class="agent-actions">${agentRun.status === 'awaiting_local_execution' ? `<button class="primary" id="run-local-agent-task" ${isWorking ? 'disabled' : ''}>生成本地工作区方案</button>` : ''}${cloudEscalation}${agentRun.route === 'cloud_needs_confirmation' && agentRun.status === 'awaiting_confirmation' ? `<button class="primary" id="cloud-confirm" ${isWorking ? 'disabled' : ''}>确认发送脱敏请求</button>` : ''}${agentRun.status === 'awaiting_approval' ? `<button class="primary" id="approve-agent-step" ${isWorking ? 'disabled' : ''}>批准工作区写入</button>` : ''}${agentRun.status === 'approved' ? `<button class="primary" id="apply-agent-advice" ${!aiOutputTarget || isWorking ? 'disabled' : ''}>仅新建文件</button><button class="quiet" id="apply-agent-existing-edits" ${!aiOutputTarget || isWorking ? 'disabled' : ''}>批准后修改已有文件</button>` : ''}${['files_written', 'check_failed'].includes(agentRun.status) && aiOutputTarget ? `<button class="quiet" id="run-workspace-check" ${isWorking ? 'disabled' : ''}>运行构建检查</button><select id="workspace-check-command"><option>npm run build</option><option>npm test</option><option>cargo check</option><option>cargo test</option></select>${agentRun.route === 'cloud_auto' && agentRun.status === 'check_failed' ? `<button class="quiet" id="auto-repair-agent-run" ${isWorking ? 'disabled' : ''}>自动最小修复</button>` : ''}` : ''}${['check_failed', 'cancelled'].includes(agentRun.status) ? `<button class="quiet" id="retry-agent-run" ${isWorking ? 'disabled' : ''}>重试协作</button>` : ''}${!['cancelled', 'check_complete', 'local_complete', 'repair_complete', 'needs_cloud_assistance'].includes(agentRun.status) ? `<button class="quiet danger" id="cancel-agent-run" ${isWorking ? 'disabled' : ''}>取消任务</button>` : ''}</div>`;
-  const timeline = agentEvents.length ? `<ol class="agent-timeline">${agentEvents.map(event => `<li><b>${escapeHtml(event.status)}</b><span>${escapeHtml(event.message)}</span><small>${escapeHtml(event.createdAt)}</small></li>`).join('')}</ol>` : '';
+  const keepDraft = agentRun?.status==='needs_cloud_assistance' && agentRun.route==='cloud_needs_confirmation' && agentRun.advice && agentRun.requestPreview.includes('localReview') ? `<button class="quiet" id="use-local" ${isWorking?'disabled':''}>采用本地方案</button>` : '';
+  const taskControls = !agentRun ? '' : `<div class="agent-actions">${agentRun.status === 'awaiting_local_execution' ? `<button class="primary" id="run-local-agent-task" ${isWorking ? 'disabled' : ''}>生成本地工作区方案</button>` : ''}${keepDraft}${cloudEscalation}${agentRun.route === 'cloud_needs_confirmation' && agentRun.status === 'awaiting_confirmation' ? `<button class="primary" id="cloud-confirm" ${isWorking ? 'disabled' : ''}>确认发送脱敏请求</button>` : ''}${agentRun.status === 'awaiting_approval' ? `<button class="primary" id="approve-agent-step" ${isWorking ? 'disabled' : ''}>批准工作区写入</button>` : ''}${agentRun.status === 'approved' ? `<button class="primary" id="apply-agent-advice" ${!aiOutputTarget || isWorking ? 'disabled' : ''}>仅新建文件</button><button class="quiet" id="apply-agent-existing-edits" ${!aiOutputTarget || isWorking ? 'disabled' : ''}>批准后修改已有文件</button>` : ''}${['files_written', 'check_failed'].includes(agentRun.status) && aiOutputTarget ? `<button class="quiet" id="run-workspace-check" ${isWorking ? 'disabled' : ''}>运行构建检查</button><select id="workspace-check-command"><option>npm run build</option><option>npm test</option><option>cargo check</option><option>cargo test</option></select>${agentRun.route === 'cloud_auto' && agentRun.status === 'check_failed' ? `<button class="quiet" id="auto-repair-agent-run" ${isWorking ? 'disabled' : ''}>自动最小修复</button>` : ''}` : ''}${agentRun.route.startsWith('cloud') && ['cloud_failed','review_failed','check_failed', 'cancelled'].includes(agentRun.status) ? `<button class="quiet" id="retry-agent-run" ${isWorking ? 'disabled' : ''}>重试协作</button>` : ''}${taskCards.some(c=>c.id===agentRun?.id) ? `<button class="quiet" id="reuse-request" ${isWorking?'disabled':''}>重新编辑任务</button>` : ''}${['awaiting_approval','approved','awaiting_confirmation','needs_cloud_assistance','running_cloud','running_local'].includes(agentRun.status) ? `<button class="quiet danger" id="cancel-agent-run">取消任务</button>` : ''}</div>`;
+  const timeline = agentEvents.length ? `<ol class="agent-timeline">${agentEvents.map(event => `<li><b>${taskLabel(event.status)}</b><span>${escapeHtml(event.message)}</span><small>${escapeHtml(event.createdAt)}</small></li>`).join('')}</ol>` : '';
   const evidence = agentEvidenceReport ? `<details class="agent-evidence-report" open><summary>最终证据报告：${escapeHtml(agentEvidenceReport.status)} · 本地受限绑定 ${agentEvidenceReport.restrictedBindings}</summary><ol>${agentEvidenceReport.finalEvidence.map(escapeHtml).map(item => `<li>${item}</li>`).join('')}</ol></details>` : '';
-  const runFeedback = agentRun ? `<section class="agent-feedback"><div><b>任务路由：${escapeHtml(agentRun.route)} · ${escapeHtml(agentRun.status)}</b><span>${escapeHtml(agentRun.reason)}</span></div><dl><div><dt>允许外发</dt><dd>${agentRun.sourceCount}</dd></div><div><dt>本地受限</dt><dd>${agentRun.restrictedSourceCount}</dd></div><div><dt>已脱敏</dt><dd>${agentRun.redactionCount}</dd></div></dl><p>${escapeHtml(agentRun.feedback)}</p>${sourceCitations(agentRun.sourceCitations)}${agentRun.route === 'cloud_needs_confirmation' ? `<details><summary>查看本次内存中的脱敏请求</summary><pre>${escapeHtml(agentRun.requestPreview)}</pre></details>` : ''}${agentRun.cloudAdvice ? `<details open><summary>云端结构化建议（未执行）</summary><p>${escapeHtml(agentRun.cloudAdvice.answer)}</p><p>${agentRun.cloudAdvice.uncertainties.map(escapeHtml).join('；')}</p></details>` : ''}${timeline}<button class="quiet" id="load-agent-evidence">生成最终证据报告</button>${evidence}${taskControls}${workspaceAction ? `<pre class="workspace-action">${escapeHtml(workspaceAction.output)}${workspaceAction.writtenFiles.length ? `\n已写入：\n${workspaceAction.writtenFiles.map(escapeHtml).join('\n')}` : ''}</pre>` : ''}</section>` : '';
-  const messages = conversationMessages.map(message => `<article class="chat-message ${message.role}"><header><b>${message.role === 'user' ? '你' : message.source === 'cloud' ? '云端 AI' : '本地 AI'}</b><span>${message.source === 'cloud' ? '云端' : '本地'}</span></header><p>${escapeHtml(message.parsedReply?.answer ?? message.content)}</p>${message.parsedReply?.steps.length ? `<ol>${message.parsedReply.steps.map(step => `<li>${escapeHtml(step)}</li>`).join('')}</ol>` : ''}${message.parsedReply?.codeBlocks ? `<small>包含 ${message.parsedReply.codeBlocks} 个代码块，仅展示，不会自动执行。</small>` : ''}</article>`).join('') || '<p class="chat-empty">开始一次提问后，本地和云端的回答都会保存在这里。</p>';
+  const runFeedback = agentRun ? `<section class="agent-feedback"><div><b>任务进度</b></div>${taskPlan(agentRun)}<dl><div><dt>允许外发</dt><dd>${agentRun.sourceCount}</dd></div><div><dt>本地受限</dt><dd>${agentRun.restrictedSourceCount}</dd></div><div><dt>已脱敏</dt><dd>${agentRun.redactionCount}</dd></div></dl><p>${escapeHtml(agentRun.feedback)}</p>${sourceCitations(agentRun.sourceCitations)}${agentRun.route === 'cloud_needs_confirmation' ? `<details><summary>查看脱敏请求内容</summary><pre>${escapeHtml(agentRun.requestPreview)}</pre></details>` : ''}${agentRun.cloudAdvice ? `<details open><summary>查看方案与不确定项</summary><p>${escapeHtml(agentRun.cloudAdvice.answer)}</p><p>${agentRun.cloudAdvice.uncertainties.map(escapeHtml).join('；')}</p></details>` : ''}${timeline ? `<details><summary>执行记录 · ${agentEvents.length}</summary>${timeline}</details>` : ''}<button class="quiet" id="load-agent-evidence">查看验收记录</button>${evidence}${taskControls}${workspaceAction ? `<pre class="workspace-action">${escapeHtml(workspaceAction.output)}${workspaceAction.writtenFiles.length ? `\n已写入：\n${workspaceAction.writtenFiles.map(escapeHtml).join('\n')}` : ''}</pre>` : ''}</section>` : '';
+  const messages = conversationMessages.map(message => `<article class="chat-message ${message.role}"><header><b>${message.role === 'user' ? '你' : message.source === 'cloud' ? '云端 AI' : '本地 AI'}</b><span>${message.source === 'cloud' ? '云端' : '本地'}</span></header><p>${escapeHtml(message.parsedReply?.answer ?? message.content)}</p>${message.parsedReply?.steps.length ? `<ol>${message.parsedReply.steps.map(step => `<li>${escapeHtml(step)}</li>`).join('')}</ol>` : ''}${message.parsedReply?.codeBlocks ? `<small>包含 ${message.parsedReply.codeBlocks} 个代码块，仅展示，不会自动执行。</small>` : ''}</article>`).join('') || `<section class="task-welcome"><h2>想用这些资料做什么？</h2><p>从一个任务开始，先在本机查找相关文件。</p><div>
+    <button data-prompt="仅本地查找与以下主题相关的文件，列出引用和理由：">查找本地资料</button>
+    <button data-prompt="仅本地，使用已接入的图片制作可切换的 HTML 网页。">制作图片画廊</button>
+    <button data-prompt="比较以下资料的差异，给出依据和待确认项，不要写入文件：">对比文档</button>
+    </div></section>`;
   const history = conversations.map(conversation => `<div class="conversation-row"><button class="conversation-item ${conversation.id === activeConversationId ? 'active' : ''}" data-conversation-id="${escapeHtml(conversation.id)}"><b>${escapeHtml(conversation.title)}</b><small>${escapeHtml(conversation.updatedAt)}</small></button><button class="quiet delete-conversation" data-conversation-id="${escapeHtml(conversation.id)}">删除</button></div>`).join('') || '<p>暂无保存的对话。</p>';
-  const assistantHistory = `<div class="assistant-history-brand"><span>${icons.spark}</span><div><b>AI 协作</b><small>LOCAL / CLOUD</small></div></div><button class="assistant-history-new" data-new-conversation="true">${icons.spark}<span>新建对话</span></button><div class="assistant-history-section"><small>对话</small><span>${conversations.length} 段</span></div><div class="assistant-history-list">${history}</div><div class="assistant-history-foot"><span class="online-dot"></span><span>对话仅保存在本机</span></div>`;
+  const cards = taskCards.map(card => `<button class="task-card ${card.id === agentRun?.id ? 'selected' : ''}" data-card="${escapeHtml(card.id)}" ${isWorking ? 'disabled' : ''}><b>${escapeHtml(card.question)}</b><small>${taskLabel(card.status)} · ${escapeHtml(card.updatedAt.slice(5,16))} UTC</small></button>`).join('') || '<p>提交任务后，可从这里继续审阅。</p>';
+  const assistantHistory = `<div class="assistant-history-brand"><span>${icons.spark}</span><div><b>AI 协作</b><small>LOCAL / CLOUD</small></div></div><button class="assistant-history-new" data-new-conversation="true">${icons.spark}<span>新建对话</span></button><div class="assistant-history-section"><button class="quiet" data-history="chat" aria-pressed="${!taskMode}">对话</button><button class="quiet" data-history="tasks" aria-pressed="${taskMode}">最近任务</button></div><div class="assistant-history-list">${taskMode ? cards : history}</div><div class="assistant-history-foot"><span class="online-dot"></span><span>对话仅保存在本机</span></div>`;
   const ruleList = sensitiveRules.map(rule => `<div class="rule-item"><label><input class="sensitive-rule-toggle" data-rule-id="${escapeHtml(rule.id)}" type="checkbox" ${rule.enabled ? 'checked' : ''}> <b>${escapeHtml(rule.name)}</b><small>${escapeHtml(rule.pattern)}</small></label><button class="quiet delete-sensitive-rule" data-rule-id="${escapeHtml(rule.id)}">删除</button></div>`).join('') || '<p>没有自定义规则；内置密钥、电话、邮件等脱敏始终有效。</p>';
   const governance = governanceExport ? `<pre class="governance-export">${escapeHtml(JSON.stringify(governanceExport, null, 2))}</pre>` : '';
   const backup = encryptedBackup ? `<p>已创建加密备份：${escapeHtml(encryptedBackup.displayPath)}（${bytes(encryptedBackup.databaseBytes)}）。恢复需要同一 Windows 用户凭据，选择后将在重启时替换。</p>` : '';
@@ -390,7 +434,7 @@ function assistantPanel() {
   const rulesWarning = formWarning?.target === 'rules' ? `<p class="form-warning" role="alert">${escapeHtml(formWarning.message)}</p>` : '';
   const taskButtonLabel = isWorking ? '正在启动任务…' : '开始任务';
   const taskStatus = isWorking ? '<p class="task-starting" role="status"><span></span>正在创建本地任务、检索素材并准备受控工作区…</p>' : '';
-  return `<section class="assistant-shell"><aside class="conversation-history assistant-history" aria-label="本机对话">${assistantHistory}</aside><section class="assistant-main"><header class="assistant-toolbar"><div><small>LOCAL / CLOUD COLLABORATION</small><h2>AI 协作</h2></div><span class="local-chip">${icons.check} 本机优先</span></header><section class="conversation-messages assistant-messages"><header><div><b>当前任务</b><span>本地分析、云端协作与执行状态都保存在本机</span></div></header>${messages}</section>${runFeedback}<section class="ai-output ai-output-primary"><div><b>AI 写入位置</b><span>${outputText}</span></div><button class="quiet" id="choose-ai-output">选择文件夹</button><button class="quiet" id="create-ai-workspace">新建工作区</button>${workspaceActions}</section><form id="ask-form" class="composer"><div class="composer-top">${assistantModelChoice()}<span>本地与云端模型同时可选；受限资料不会外发。</span></div><label for="question">你想完成什么？</label><div class="ask-row"><textarea id="question" rows="3" maxlength="2000" placeholder="例如：使用已接入图片制作可点击切换的 HTML 网页"></textarea><button ${isWorking ? 'disabled' : ''} type="submit" aria-label="${taskButtonLabel}">${icons.spark}<span>${taskButtonLabel}</span></button></div>${taskStatus}</form></section><section class="assistant-details"><details><summary>敏感规则与本地数据治理</summary><section class="sensitive-rules"><header><div><b>本地敏感规则</b><span>规则仅在准备云端请求时生效；无匹配的规则会阻止外发。</span></div></header>${rulesWarning}<form id="sensitive-rule-form"><input id="sensitive-rule-name" maxlength="80" placeholder="规则名称，例如：客户编号"><input id="sensitive-rule-pattern" maxlength="500" placeholder="正则表达式，例如：CLIENT-[0-9]+"><button class="quiet" type="submit">添加规则</button></form>${ruleList}</section><section class="governance-controls"><b>本地数据治理</b><span>导出不包含 API Key、云端原始请求或原始受限资料。</span><div class="control-cluster"><button class="quiet" id="create-encrypted-backup">创建加密备份</button><button class="quiet" id="restore-encrypted-backup">选择加密备份恢复</button><button class="quiet" id="scan-sensitive-index">生成敏感扫描报告</button><button class="quiet" id="load-metadata-audit">查看元数据审计</button><button class="quiet" id="export-local-governance">导出治理摘要</button><button class="quiet danger" id="clear-local-data" data-clear-scope="conversations">清理对话</button><button class="quiet danger" id="clear-local-data" data-clear-scope="audit">清理审计</button><button class="quiet danger" id="clear-local-data" data-clear-scope="rules">清理规则</button></div>${backup}${sensitiveReport}${auditReport}${governance}</section></details></section>${resultRows('完成本地检索后会显示命中资料；受限资料绝不会外发。')}</section>`;
+  return `<section class="assistant-shell"><aside class="conversation-history assistant-history" aria-label="本机对话">${assistantHistory}</aside><section class="assistant-main"><header class="assistant-toolbar"><div><small>LOCAL / CLOUD COLLABORATION</small><h2>AI 协作</h2></div><span class="local-chip">${icons.check} ${executionPreference==='hybrid'?'混合协作':executionPreference==='cloud'?'云端模型':executionPreference==='local'?'仅本机':'本机优先'}</span></header><section class="conversation-messages assistant-messages"><header><div><b>当前任务</b><span>点击左侧「最近任务」查看历史进度</span></div></header>${messages}</section>${runFeedback}<section class="ai-output ai-output-primary"><div><b>AI 写入位置</b><span>${outputText}</span></div><button class="quiet" id="choose-ai-output">选择文件夹</button><button class="quiet" id="create-ai-workspace">新建工作区</button>${workspaceActions}</section><form id="ask-form" class="composer"><div class="composer-top">${assistantModelChoice()}${executionPreference!=='local' ? `<label class="share-history"><input type="checkbox" id="share-history" ${shareHistory?'checked':''}>本次附带最近 6 条提问</label>`:''}<span>${executionPreference==='hybrid'?'本机初审 → 确认外发 → 本机验收':'Ctrl + Enter 发送'}</span></div><label for="question">你想完成什么？</label><div class="ask-row"><textarea id="question" rows="3" maxlength="2000" placeholder="例如：使用已接入图片制作可点击切换的 HTML 网页"></textarea><button ${isWorking ? 'disabled' : ''} type="submit" aria-label="${taskButtonLabel}">${icons.spark}<span>${taskButtonLabel}</span></button></div>${taskStatus}</form></section><section class="assistant-details"><details><summary>敏感规则与本地数据治理</summary><section class="sensitive-rules"><header><div><b>本地敏感规则</b><span>规则仅在准备云端请求时生效；无匹配的规则会阻止外发。</span></div></header>${rulesWarning}<form id="sensitive-rule-form"><input id="sensitive-rule-name" maxlength="80" placeholder="规则名称，例如：客户编号"><input id="sensitive-rule-pattern" maxlength="500" placeholder="正则表达式，例如：CLIENT-[0-9]+"><button class="quiet" type="submit">添加规则</button></form>${ruleList}</section><section class="governance-controls"><b>本地数据治理</b><span>导出不包含 API Key、云端原始请求或原始受限资料。</span><div class="control-cluster"><button class="quiet" id="create-encrypted-backup">创建加密备份</button><button class="quiet" id="restore-encrypted-backup">选择加密备份恢复</button><button class="quiet" id="scan-sensitive-index">生成敏感扫描报告</button><button class="quiet" id="load-metadata-audit">查看元数据审计</button><button class="quiet" id="export-local-governance">导出治理摘要</button><button class="quiet danger" id="clear-local-data" data-clear-scope="conversations">清理对话</button><button class="quiet danger" id="clear-local-data" data-clear-scope="audit">清理审计</button><button class="quiet danger" id="clear-local-data" data-clear-scope="rules">清理规则</button></div>${backup}${sensitiveReport}${auditReport}${governance}</section></details></section>${resultRows('完成本地检索后会显示命中资料；受限资料绝不会外发。')}</section>`;
 }
 
 function folderList() {
@@ -439,7 +483,7 @@ function aboutPage() {
   const action = updateVersion
     ? `<button class="primary" id="install-update" ${isWorking ? 'disabled' : ''}>${icons.download} 立即更新</button>`
     : `<button class="quiet" id="${updateCheckState === 'error' ? 'check-update-retry' : 'check-update'}" type="button" ${checking ? 'disabled' : ''}>${checking ? '正在检查…' : updateCheckState === 'error' ? '重试检查' : '检查更新'}</button>`;
-  return `<section class="single-panel panel about-page"><header><div><small>ABOUT</small><h2>关于资料终端</h2></div><span class="local-chip">${icons.check} 本机优先</span></header><div class="about-content"><section class="about-identity"><span class="about-mark">${icons.mark}</span><div><h1>资料终端</h1><p>本地优先的资料管理与 AI 助手</p></div></section><section class="about-update"><div><b>软件更新</b><span>${versionText}</span><small>更新只替换程序文件；同级资料目录、模型和本机设置会保留。</small></div><div class="settings-actions">${action}</div></section>${checkingText}${progressText}<section class="about-detail"><b>更新方式</b><span>点击“检查更新”后，发现新版即可选择“立即更新”。系统会验证发布签名，自动下载、安装并重新启动，无需手动重新下载。</span></section><section class="about-diagnostics"><div class="about-section-heading"><small>LOCAL CAPABILITIES</small><h3>本机能力与隐私</h3><p>以下检查只读取本机状态，不会上传资料。</p></div>${workspaceExtras()}</section></div></section>`;
+  return `<section class="single-panel panel about-page"><header><div><small>ABOUT</small><h2>关于资料终端</h2></div><span class="local-chip">${icons.check} ${executionPreference==='hybrid'?'混合协作':executionPreference==='cloud'?'云端模型':executionPreference==='local'?'仅本机':'本机优先'}</span></header><div class="about-content"><section class="about-identity"><span class="about-mark">${icons.mark}</span><div><h1>资料终端</h1><p>本地优先的资料管理与 AI 助手</p></div></section><section class="about-update"><div><b>软件更新</b><span>${versionText}</span><small>更新只替换程序文件；同级资料目录、模型和本机设置会保留。</small></div><div class="settings-actions">${action}</div></section>${checkingText}${progressText}<section class="about-detail"><b>更新方式</b><span>点击“检查更新”后，发现新版即可选择“立即更新”。系统会验证发布签名，自动下载、安装并重新启动，无需手动重新下载。</span></section><section class="about-diagnostics"><div class="about-section-heading"><small>LOCAL CAPABILITIES</small><h3>本机能力与隐私</h3><p>以下检查只读取本机状态，不会上传资料。</p></div>${workspaceExtras()}</section></div></section>`;
 }
 function recoveryPage() {
   const message = startupMode?.message ?? '无法解锁现有本地数据库。';
@@ -552,15 +596,15 @@ function rightInspector() {
 
 function assistantModelChoice() {
   const activeLocal = localModels.find(model => model.active);
-  const selected = executionPreference === 'local'
+  const selected = executionPreference === 'hybrid' ? 'hybrid' : executionPreference === 'local'
     ? `local:${activeLocal?.id ?? 'default'}`
     : executionPreference === 'cloud' && cloudConfig?.configured
       ? `cloud:${cloudConfig.providerId}`
       : 'automatic';
-  const defaultLocal = status.modelInstalled ? `默认本地模型 · ${escapeHtml(status.activeModelName)}` : '默认本地模型 · 未安装';
-  const localOptions = [`<option value="local:default" ${selected === 'local:default' ? 'selected' : ''} ${status.modelInstalled ? '' : 'disabled'}>${defaultLocal}</option>`, ...localModels.map(model => `<option value="local:${escapeHtml(model.id)}" ${selected === `local:${model.id}` ? 'selected' : ''}>${escapeHtml(model.displayName)}${model.active ? ' · 当前' : ''}</option>`)].join('');
+  const defaultLocal = status.modelInstalled ? `默认本地模型 · ${escapeHtml(status.activeModelName)}` : '仅本机 · 检索与图片画廊';
+  const localOptions = [`<option value="local:default" ${selected === 'local:default' ? 'selected' : ''} >${defaultLocal}</option>`, ...localModels.map(model => `<option value="local:${escapeHtml(model.id)}" ${selected === `local:${model.id}` ? 'selected' : ''}>${escapeHtml(model.displayName)}${model.active ? ' · 当前' : ''}</option>`)].join('');
   const cloudOptions = cloudProviders.filter(provider => provider.configured).map(provider => `<option value="cloud:${escapeHtml(provider.providerId)}" ${selected === `cloud:${provider.providerId}` ? 'selected' : ''}>${escapeHtml(provider.displayName)}${provider.model ? ` · ${escapeHtml(provider.model)}` : ''}</option>`).join('') || '<option value="" disabled>请先在设置中添加云端模型</option>';
-  return `<label class="assistant-model-picker">模型与路由<select id="assistant-model-choice" aria-label="选择本地或云端模型"><option value="automatic" ${selected === 'automatic' ? 'selected' : ''}>自动选择 · 本地优先</option><optgroup label="本地模型">${localOptions}</optgroup><optgroup label="云端模型">${cloudOptions}</optgroup></select></label>`;
+  return `<label class="assistant-model-picker">模型与路由<select id="assistant-model-choice" aria-label="选择本地或云端模型"><option value="automatic" ${selected === 'automatic' ? 'selected' : ''}>自动选择 · 本地优先</option><option value="hybrid" ${selected === 'hybrid' ? 'selected' : ''}>混合协作 · 外发前确认</option><optgroup label="本地模型">${localOptions}</optgroup><optgroup label="云端模型">${cloudOptions}</optgroup></select></label>`;
 }
 async function revealFolder() { if (!activeFolder) return; try { await invoke('reveal_in_explorer', { path: browserPath ?? activeFolder.path }); } catch (reason) { error = `无法打开资源管理器：${String(reason)}`; render(); } }
 async function openAiOutputFolder() {
@@ -764,24 +808,29 @@ async function saveRuntimeSettings(event: SubmitEvent) { event.preventDefault();
 async function runEnvironmentAcceptance() { isWorking = true; error = ''; render(); try { acceptanceChecks = await invoke<AcceptanceCheck[]>('run_environment_acceptance'); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
 async function loadAgentEvidenceReport() { if (!agentRun) return; isWorking = true; error = ''; render(); try { agentEvidenceReport = await invoke<AgentEvidenceReport>('get_agent_evidence_report', { input: { runId: agentRun.id } }); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
 async function ask(question: string) {
-  isWorking = true; error = ''; agentRun = null; render();
+  if (isWorking) return;
+  const includeHistory = shareHistory; shareHistory=false;
+  resetTask(); draftQuestion = ''; isWorking = true; render();
   try {
-    [results, agentRun] = await Promise.all([invoke<Result[]>('ask_assistant', { question }), invoke<AgentRun>('prepare_agent_run', { input: { question, conversationId: activeConversationId, executionPreference } })]);
+    agentRun=await invoke<AgentRun>('prepare_agent_run',{input:{question,conversationId:activeConversationId,executionPreference,includeHistory}});
+    results=agentRun.matches ?? [];
     activeConversationId = agentRun.conversationId ?? activeConversationId;
+    await loadConversationHistory();
     if (agentRun.status === 'awaiting_local_execution') {
+      agentRun = {...agentRun, status: 'running_local', feedback: '正在分析本机资料…'}; render();
       await ensureAiWorkspace();
       agentRun = await invoke<AgentRun>('run_local_agent_task', { runId: agentRun.id });
     }
     if (agentRun.route === 'cloud_auto' && ['prepared', 'needs_cloud_assistance'].includes(agentRun.status)) {
       await ensureAiWorkspace();
-      agentRun = await invoke<AgentRun>('run_cloud_collaboration', { runId: agentRun.id });
+      await sendCurrentRun(false);
       await autoApplyLowRiskAdvice();
     }
     await loadConversationHistory();
     agentEvents = await invoke<AgentEvent[]>('list_agent_events', { input: { runId: agentRun.id } });
-  } catch (reason) { error = String(reason); } finally { isWorking = false; render(); }
+  } catch (reason) { error = String(reason); if (!agentRun) draftQuestion = question; } finally { isWorking = false; render(); }
 }
-async function loadConversationHistory() { conversations = await invoke<Conversation[]>('list_conversations'); if (activeConversationId) conversationMessages = await invoke<ConversationMessage[]>('list_conversation_messages', { input: { conversationId: activeConversationId } }); }
+async function loadConversationHistory() { await refreshCards(); conversations = await invoke<Conversation[]>('list_conversations'); if (activeConversationId) conversationMessages = await invoke<ConversationMessage[]>('list_conversation_messages', { input: { conversationId: activeConversationId } }); }
 function cloudProbeInput() {
   syncCloudDraftFromDom();
   return { providerId: cloudOriginalProviderId ?? undefined, baseUrl: cloudDraft.baseUrl, model: cloudDraft.model, apiKey: cloudDraft.apiKey || undefined };
@@ -803,7 +852,8 @@ async function runLocalAgentTask() {
   finally { isWorking = false; render(); }
 }
 async function selectAssistantModel(value: string) {
-  if (value === 'automatic') {
+  shareHistory = false;
+  if (value === 'hybrid') { executionPreference = 'hybrid'; } else if (value === 'automatic') {
     executionPreference = 'automatic';
   } else if (value.startsWith('local:')) {
     const localId = value.slice('local:'.length);
@@ -855,7 +905,7 @@ async function fetchCloudModels() {
   finally { isWorking = false; render(); }
 }
 async function selectCloudProvider(providerId: string) { cloudConfig = providerId ? await invoke<CloudProviderConfig>('select_cloud_provider', { input: { providerId } }) : null; cloudOriginalProviderId = cloudConfig?.providerId ?? null; cloudDraft = cloudDraftFromConfig(cloudConfig); cloudModels = []; cloudConnectionStatus = ''; formWarning = null; if (cloudConfig) cloudProviders = await invoke<CloudProviderConfig[]>('list_cloud_providers'); render(); }
-async function openConversation(conversationId: string) { activeConversationId = conversationId; conversationMessages = await invoke<ConversationMessage[]>('list_conversation_messages', { input: { conversationId } }); render(); }
+async function openConversation(conversationId: string) { if (isWorking) return; resetTask(); draftQuestion = ''; aiOutputTarget = null; activeConversationId = conversationId; conversationMessages = await invoke<ConversationMessage[]>('list_conversation_messages', { input: { conversationId } }); render(); }
 async function autoApplyLowRiskAdvice() {
   if (!agentRun || !aiOutputTarget || !agentPreferences.autoApplyLowRisk || agentRun.status !== 'awaiting_approval') return;
   try {
@@ -866,16 +916,35 @@ async function autoApplyLowRiskAdvice() {
     error = `未自动执行：${String(reason)}`;
   }
 }
-async function runCloudCollaboration() { if (!agentRun) return; isWorking = true; error = ''; render(); try { await ensureAiWorkspace(); agentRun = await invoke<AgentRun>('run_cloud_collaboration', { runId: agentRun.id }); await autoApplyLowRiskAdvice(); await loadConversationHistory(); agentEvents = await invoke<AgentEvent[]>('list_agent_events', { input: { runId: agentRun.id } }); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
-async function approveAgentStep() { if (!agentRun) return; isWorking = true; error = ''; render(); try { await invoke('approve_agent_step', { input: { runId: agentRun.id } }); agentRun = { ...agentRun, status: 'approved', feedback: '已批准受控工作区写入；仍不会覆盖已有文件或执行外部操作。' }; } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
-async function cancelAgentRun() { if (!agentRun || !window.confirm('取消后不会发送云端请求或写入文件。确定取消吗？')) return; isWorking = true; error = ''; render(); try { await invoke('cancel_agent_run', { input: { runId: agentRun.id } }); agentRun = { ...agentRun, status: 'cancelled', feedback: '任务已取消；未执行后续云端请求或本地写入。' }; } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
+async function sendCurrentRun(confirmed: boolean) {
+  if (!agentRun) return;
+  const run = agentRun;
+  agentRun = {...run, status:'running_cloud', feedback:'已进入云端协作，正在等待结果…'};
+  render();
+  try {
+    agentRun = await invoke<AgentRun>('run_cloud_collaboration', {runId:run.id, confirmedPreview:confirmed ? run.requestPreview : null});
+  } catch (reason) {
+    if (agentRun?.status !== 'cancelled') agentRun = {...run,status:'cloud_failed',feedback:'请求未完成，未自动重发。'};
+    throw reason;
+  }
+}
+async function runCloudCollaboration() {
+  if (!agentRun || isWorking) return;
+  isWorking = true; error = ''; render();
+  try {
+    await ensureAiWorkspace(); await sendCurrentRun(true); await autoApplyLowRiskAdvice(); await loadConversationHistory();
+    agentEvents = await invoke<AgentEvent[]>('list_agent_events',{input:{runId:agentRun.id}});
+  } catch(reason) {error=String(reason);} finally {isWorking=false;render();}
+}
+async function approveAgentStep() { if (!agentRun) return; isWorking = true; error = ''; render(); try { await ensureAiWorkspace(); await invoke('approve_agent_step', { workspaceId:aiOutputTarget?.workspaceId, input: { runId: agentRun.id } }); agentRun = { ...agentRun, status: 'approved', feedback: '已批准受控工作区写入；仍不会覆盖已有文件或执行外部操作。' }; } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
+async function cancelAgentRun() { if (!agentRun || !window.confirm('停止后续处理？已发出的请求无法撤回。')) return; isWorking = true; error = ''; render(); try { await invoke('cancel_agent_run', { input: { runId: agentRun.id } }); agentRun = { ...agentRun, status: 'cancelled', feedback: '任务已取消；未执行后续云端请求或本地写入。' }; } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
 async function applyAgentAdvice() { if (!agentRun || !aiOutputTarget) { error = '请先创建 AI 工作区，再写入已批准的建议。'; render(); return; } isWorking = true; error = ''; workspaceAction = null; render(); try { workspaceAction = await invoke<WorkspaceActionResult>('apply_agent_advice', { input: { runId: agentRun.id, workspaceId: aiOutputTarget.workspaceId } }); agentRun = { ...agentRun, status: workspaceAction.status, feedback: '已写入受控工作区；未覆盖已有文件。' }; } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
 async function applyAgentExistingEdits() { if (!agentRun || !aiOutputTarget) return; if (!window.confirm('将仅修改当前 AI 工作区内、建议明确列出的已有普通文件（每个文件最大 2 MB）。原文件会先复制到本机可恢复备份。继续吗？')) return; isWorking = true; error = ''; workspaceAction = null; render(); try { workspaceAction = await invoke<WorkspaceActionResult>('apply_agent_advice', { input: { runId: agentRun.id, workspaceId: aiOutputTarget.workspaceId, allowExistingEdits: true } }); agentRun = { ...agentRun, status: workspaceAction.status, feedback: '已修改已批准文件，并创建可恢复备份。' }; } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
 async function installLocalTool(tool: string) { if (!window.confirm('将调用 Windows winget 安装固定官方软件包。不会上传文件。继续吗？')) return; isWorking = true; error = ''; render(); try { await invoke<string>('install_local_tool', { input: { tool, confirmed: true } }); localTools = await invoke<LocalToolStatus>('get_local_tool_status'); } catch (reason) { formWarning = { target: 'media', message: String(reason) }; } finally { isWorking = false; render(); } }
 async function runWorkspaceCheck() { if (!aiOutputTarget) return; const command = document.querySelector<HTMLSelectElement>('#workspace-check-command')?.value ?? 'npm run build'; isWorking = true; error = ''; workspaceAction = null; render(); try { workspaceAction = await invoke<WorkspaceActionResult>('run_workspace_check', { input: { workspaceId: aiOutputTarget.workspaceId, command, runId: agentRun?.id } }); if (agentRun) { agentRun = { ...agentRun, status: workspaceAction.status }; agentEvents = await invoke<AgentEvent[]>('list_agent_events', { input: { runId: agentRun.id } }); } } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
 async function autoRepairAgentRun() { if (!agentRun || !aiOutputTarget) return; const command = document.querySelector<HTMLSelectElement>('#workspace-check-command')?.value ?? 'npm run build'; isWorking = true; error = ''; workspaceAction = null; render(); try { workspaceAction = await invoke<WorkspaceActionResult>('auto_repair_agent_run', { input: { runId: agentRun.id, workspaceId: aiOutputTarget.workspaceId, command } }); agentRun = { ...agentRun, status: workspaceAction.status, feedback: workspaceAction.status === 'repair_complete' ? '自动最小修复已通过固定检查。' : '自动最小修复后检查仍失败，已停止自动循环。' }; agentEvents = await invoke<AgentEvent[]>('list_agent_events', { input: { runId: agentRun.id } }); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
-async function retryAgentRun() { if (!agentRun) return; isWorking = true; error = ''; render(); try { if (agentRun.status === 'needs_cloud_assistance' && agentRun.route === 'cloud_auto') { await ensureAiWorkspace(); agentRun = await invoke<AgentRun>('run_cloud_collaboration', { runId: agentRun.id }); await autoApplyLowRiskAdvice(); } else { agentRun = await invoke<AgentRun>('retry_agent_run', { input: { runId: agentRun.id } }); if (agentRun.route === 'cloud_auto') { await ensureAiWorkspace(); agentRun = await invoke<AgentRun>('run_cloud_collaboration', { runId: agentRun.id }); await autoApplyLowRiskAdvice(); } } agentEvents = await invoke<AgentEvent[]>('list_agent_events', { input: { runId: agentRun.id } }); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
-async function deleteConversation(conversationId: string) { if (!window.confirm('删除该本地对话记录？此操作无法撤销。')) return; isWorking = true; error = ''; render(); try { await invoke('delete_conversation', { input: { conversationId } }); if (activeConversationId === conversationId) { activeConversationId = null; conversationMessages = []; } await loadConversationHistory(); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
+async function retryAgentRun() { if (!agentRun) return; isWorking = true; error = ''; render(); try { if (agentRun.status === 'needs_cloud_assistance' && agentRun.route === 'cloud_auto') { await ensureAiWorkspace(); await sendCurrentRun(false); await autoApplyLowRiskAdvice(); } else { agentRun = await invoke<AgentRun>('retry_agent_run', { input: { runId: agentRun.id } }); if (agentRun.route === 'cloud_auto') { await ensureAiWorkspace(); await sendCurrentRun(false); await autoApplyLowRiskAdvice(); } } agentEvents = await invoke<AgentEvent[]>('list_agent_events', { input: { runId: agentRun.id } }); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
+async function deleteConversation(conversationId: string) { if (!window.confirm('删除该本地对话记录？此操作无法撤销。')) return; isWorking = true; error = ''; render(); try { await invoke('delete_conversation', { input: { conversationId } }); if (activeConversationId === conversationId) { resetTask(); aiOutputTarget=null; activeConversationId = null; conversationMessages = []; } await loadConversationHistory(); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
 async function deleteCloudProvider() { if (!cloudConfig || !window.confirm(`删除供应商“${cloudConfig.displayName}”及其 Windows 凭据？`)) return; isWorking = true; error = ''; render(); try { await invoke('delete_cloud_provider', { input: { providerId: cloudConfig.providerId } }); cloudConfig = null; cloudOriginalProviderId = null; cloudDraft = cloudDraftFromConfig(null); cloudModels = []; cloudProviders = await invoke<CloudProviderConfig[]>('list_cloud_providers'); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
 async function saveSensitiveRule(event: SubmitEvent) { event.preventDefault(); const name = document.querySelector<HTMLInputElement>('#sensitive-rule-name')?.value.trim() ?? ''; const pattern = document.querySelector<HTMLInputElement>('#sensitive-rule-pattern')?.value.trim() ?? ''; isWorking = true; error = ''; formWarning = null; render(); try { await invoke<SensitiveRule>('save_sensitive_rule', { input: { name, pattern, enabled: true } }); sensitiveRules = await invoke<SensitiveRule[]>('list_sensitive_rules'); } catch (reason) { formWarning = { target: 'rules', message: String(reason) }; } finally { isWorking = false; render(); } }
 async function updateSensitiveRule(rule: SensitiveRule, enabled: boolean) { isWorking = true; error = ''; render(); try { await invoke<SensitiveRule>('save_sensitive_rule', { input: { id: rule.id, name: rule.name, pattern: rule.pattern, enabled } }); sensitiveRules = await invoke<SensitiveRule[]>('list_sensitive_rules'); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
@@ -1058,7 +1127,29 @@ function bind() {
   document.querySelector('#open-ai-output-folder')?.addEventListener('click', openAiOutputFolder);
   document.querySelector('#reveal-ai-output-folder')?.addEventListener('click', revealAiOutputFolder);
   document.querySelector<HTMLSelectElement>('#assistant-model-choice')?.addEventListener('change', event => selectAssistantModel((event.target as HTMLSelectElement).value).catch(reason => { error = `无法切换模型：${String(reason)}`; render(); }));
-  document.querySelector('[data-new-conversation]')?.addEventListener('click', () => { activeConversationId = null; conversationMessages = []; agentRun = null; agentEvents = []; workspaceAction = null; render(); });
+  document.querySelector('[data-new-conversation]')?.addEventListener('click', () => {
+    if (isWorking) return;
+    resetTask(); activeConversationId=null; conversationMessages=[]; aiOutputTarget=null; draftQuestion=''; render();
+  });
+  document.querySelector<HTMLInputElement>('#share-history')?.addEventListener('change',event=>{shareHistory=(event.target as HTMLInputElement).checked;});
+  const composer = document.querySelector<HTMLTextAreaElement>('#question');
+  if (composer) {
+    composer.value=draftQuestion;
+    composer.addEventListener('input',()=>{draftQuestion=composer.value});
+    composer.addEventListener('keydown',event=>{if(event.key==='Enter' && (event.ctrlKey||event.metaKey) && !event.isComposing){event.preventDefault(); composer.form?.requestSubmit();}});
+  }
+  document.querySelectorAll<HTMLButtonElement>('[data-history]').forEach(btn=>btn.onclick=async()=>{
+    taskMode=btn.dataset.history==='tasks';
+    try { if(taskMode) await refreshCards(); } catch(reason){error=String(reason);} render();
+  });
+  document.querySelectorAll<HTMLButtonElement>('[data-card]').forEach(btn=>btn.onclick=()=>showTask(btn.dataset.card!));
+  document.querySelector('#reuse-request')?.addEventListener('click',()=>{
+    const card=taskCards.find(c=>c.id===agentRun?.id); if(!card)return;
+    resetTask(); draftQuestion=card.question; render(); document.querySelector<HTMLTextAreaElement>('#question')?.focus();
+  });
+  document.querySelectorAll<HTMLButtonElement>('[data-prompt]').forEach(btn=>btn.onclick=()=>{
+    if(!composer)return; composer.value=draftQuestion=btn.dataset.prompt!; composer.focus();
+  });
   document.querySelector<HTMLFormElement>('#cloud-provider-form')?.addEventListener('submit', saveCloudProvider);
   document.querySelector('#test-cloud-connection')?.addEventListener('click', testCloudConnection);
   document.querySelector('#fetch-cloud-models')?.addEventListener('click', fetchCloudModels);
@@ -1067,6 +1158,10 @@ function bind() {
   document.querySelector('#cloud-auto')?.addEventListener('change', syncCloudDraftFromDom);
   document.querySelector('#cloud-review')?.addEventListener('change', syncCloudDraftFromDom);
   document.querySelector<HTMLSelectElement>('#cloud-provider-select')?.addEventListener('change', event => selectCloudProvider((event.target as HTMLSelectElement).value));
+  document.querySelector('#use-local')?.addEventListener('click',async()=>{
+    if(!agentRun||isWorking)return;
+    try { agentRun=await invoke<AgentRun>('use_local_draft',{input:{runId:agentRun.id}}); await loadConversationHistory(); } catch(reason){error=String(reason);}render();
+  });
   document.querySelector('#cloud-confirm')?.addEventListener('click', runCloudCollaboration);
   document.querySelector('#run-local-agent-task')?.addEventListener('click', runLocalAgentTask);
   document.querySelector('#approve-agent-step')?.addEventListener('click', approveAgentStep);

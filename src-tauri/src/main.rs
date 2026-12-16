@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod coordination;
 use aes_gcm::{
     aead::{Aead, KeyInit},
     Aes256Gcm, Nonce,
 };
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+use coordination::*;
 use file_terminal_desktop::assistant::{extract_search_terms, matches_terms, parse_model_terms};
 use futures_util::StreamExt;
 use keyring::Entry;
@@ -841,11 +843,13 @@ struct AgentRunRequest {
     scope: Option<Vec<String>>,
     conversation_id: Option<String>,
     execution_preference: Option<String>,
+    include_history: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AgentRun {
+    matches: Vec<IndexItem>,
     id: String,
     route: String,
     reason: String,
@@ -990,6 +994,9 @@ struct GovernanceExport {
 
 #[derive(Clone)]
 struct PreparedCloudRun {
+    stamp: String,
+    hybrid: bool,
+    wants_files: bool,
     run: AgentRun,
     request_body: String,
     local_request_body: String,
@@ -1600,6 +1607,7 @@ const RECOVERABLE_TABLES: &[&str] = &[
     "conversations",
     "conversation_messages",
     "sensitive_rules",
+    "agent_links",
     "agent_runs",
     "agent_events",
     "agent_source_bindings",
@@ -2017,6 +2025,11 @@ fn initialize_database(connection: &Connection) -> Result<(), String> {
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS agent_links (
+                run_id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, question_id TEXT NOT NULL,
+                answer_id TEXT, workspace_id TEXT
+            );
+            CREATE INDEX IF NOT EXISTS agent_links_conversation ON agent_links(conversation_id);
             CREATE TABLE IF NOT EXISTS agent_runs (
                 id TEXT PRIMARY KEY,
                 route TEXT NOT NULL,
@@ -2121,6 +2134,7 @@ fn initialize_database(connection: &Connection) -> Result<(), String> {
         "TEXT NOT NULL DEFAULT ''",
     )?;
     recover_interrupted_media_tasks(connection)?;
+    interrupt_stale_runs(connection)?;
     Ok(())
 }
 
@@ -2699,6 +2713,12 @@ fn deterministic_image_gallery_from_request(request: &str) -> Option<String> {
         .get("task")
         .and_then(|value| value.as_str())
         .unwrap_or_default();
+    if !file_task(question)
+        || !(question.contains("图片") || question.to_lowercase().contains("image"))
+        || !(question.contains("网页") || question.to_lowercase().contains("html"))
+    {
+        return None;
+    }
     let sources = value.get("sources")?.as_array()?;
     let mut items = Vec::new();
     for source in sources {
@@ -3555,16 +3575,21 @@ fn local_agent_reply(
         return Ok(fallback);
     }
     let context = recent_local_context(conversation_id, state)?;
+    let excerpts = local_excerpts(state, sources)?;
     let source_summary = sources
         .iter()
         .take(12)
         .map(|source| {
             format!(
-                "- {} | {} | 备注：{} | 标签：{}",
+                "- {} | {} | 备注：{} | 标签：{} | 正文摘录：{}",
                 source.name,
                 source.display_path,
                 source.note,
-                source.tags.join(",")
+                source.tags.join(","),
+                excerpts
+                    .get(&source.id)
+                    .map(String::as_str)
+                    .unwrap_or_default()
             )
         })
         .collect::<Vec<_>>()
@@ -3597,6 +3622,8 @@ fn local_agent_reply(
         Ok(child) => child,
         Err(_) => return Ok(fallback),
     };
+    let stdout = drain_pipe(child.stdout.take().unwrap(), 96000);
+    let _stderr = drain_pipe(child.stderr.take().unwrap(), 0);
     let mut finished = false;
     for _ in 0..900 {
         match child.try_wait() {
@@ -3617,7 +3644,7 @@ fn local_agent_reply(
     if !finished || !output.status.success() {
         return Ok(fallback);
     }
-    let answer = String::from_utf8_lossy(&output.stdout)
+    let answer = String::from_utf8_lossy(&stdout.join().unwrap_or_default())
         .chars()
         .take(12_000)
         .collect::<String>();
@@ -3663,6 +3690,19 @@ async fn run_local_agent_task(
                 .get_mut(&run_id)
                 .ok_or_else(|| "本地任务已失效。".to_string())?;
             run.run.status = "awaiting_approval".to_string();
+            let msg = save_conversation_message(
+                ConversationMessageInput {
+                    conversation_id: run.run.conversation_id.clone(),
+                    title: None,
+                    provider_id: None,
+                    role: "assistant".into(),
+                    source: "local".into(),
+                    content: advice.clone(),
+                },
+                &state,
+            )?;
+            link_answer(&state, &run_id, &msg)?;
+            run.run.cloud_advice = Some(parse_cloud_advice(&advice));
             run.run.advice = Some(advice);
             run.run.feedback = "已根据已接入的本地图片生成网页方案；批准后才会写入。".to_string();
             return Ok(run.run.clone());
@@ -3711,18 +3751,43 @@ async fn run_local_agent_task(
     if settings.execution_mode == "cpu" {
         command.arg("-ngl").arg("0");
     }
+    let cancel = Arc::new(AtomicBool::new(false));
+    state
+        .cancelled_runs
+        .lock()
+        .map_err(|_| "任务被占用")?
+        .insert(run_id.clone(), cancel.clone());
+    {
+        let mut runs = state.prepared_runs.lock().map_err(|_| "任务被占用")?;
+        let current = runs.get_mut(&run_id).ok_or("任务不存在")?;
+        if current.run.status != "awaiting_local_execution" {
+            return Err("任务已取消或已启动".into());
+        }
+        current.run.status = "running_local".into();
+    }
     let output = tokio::task::spawn_blocking(move || {
         let mut child = command
             .spawn()
             .map_err(|error| format!("无法启动本地 AI：{error}"))?;
+        let stdout = drain_pipe(child.stdout.take().unwrap(), 384000);
+        let _stderr = drain_pipe(child.stderr.take().unwrap(), 0);
         let started = SystemTime::now();
         loop {
+            if cancel.load(Ordering::Acquire) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("已取消本地任务".to_string());
+            }
             if child
                 .try_wait()
                 .map_err(|error| error.to_string())?
                 .is_some()
             {
-                return child.wait_with_output().map_err(|error| error.to_string());
+                let mut output = child
+                    .wait_with_output()
+                    .map_err(|error| error.to_string())?;
+                output.stdout = stdout.join().map_err(|_| "读取模型输出失败")?;
+                return Ok(output);
             }
             if started.elapsed().unwrap_or_default() > Duration::from_secs(90) {
                 let _ = child.kill();
@@ -3733,26 +3798,56 @@ async fn run_local_agent_task(
         }
     })
     .await
-    .map_err(|_| "本地 AI 任务线程异常。".to_string())??;
-    if !output.status.success() {
-        return Err("本地 AI 未正常完成生成，未写入任何文件。".to_string());
+    .map_err(|_| "本地 AI 任务线程异常。".to_string())
+    .and_then(|r| r);
+    state
+        .cancelled_runs
+        .lock()
+        .map_err(|_| "任务被占用")?
+        .remove(&run_id);
+    let mut runs = state.prepared_runs.lock().map_err(|_| "任务被占用")?;
+    let current = runs.get_mut(&run_id).ok_or("任务不存在")?;
+    if current.run.status == "cancelled" {
+        return Ok(current.run.clone());
     }
+    let output = match output {
+        Ok(out) if out.status.success() => out,
+        _ => {
+            current.run.status = if current.run.route == "local" {
+                "failed"
+            } else {
+                "needs_cloud_assistance"
+            }
+            .into();
+            current.run.feedback = "本地生成失败，未写入文件。请检查模型和运行时。".into();
+            update_agent_run_status(&run_id, &current.run.status, &current.run.feedback, &state)?;
+            return Ok(current.run.clone());
+        }
+    };
     let advice = String::from_utf8_lossy(&output.stdout)
         .chars()
         .take(96_000)
         .collect::<String>();
-    let files = extract_generated_files(&advice);
-    let (status, feedback) = if files.is_empty() {
-        (
-            "needs_cloud_assistance",
-            "本地 AI 未返回可验证的 files JSON；未写入文件，可继续请求云端协作。",
-        )
+    let (mut status, mut feedback) = review(&advice, prepared.wants_files, true);
+    if prepared.run.route == "local" && status == "needs_cloud_assistance" {
+        status = "failed";
+        feedback = "没有获得可用结果。仅本机模式不会转发云端。";
+    }
+    let advice = if advice.trim().is_empty() {
+        feedback.to_string()
     } else {
-        (
-            "awaiting_approval",
-            "本地 AI 已生成可审阅的工作区文件方案；批准后才会写入，不会执行系统命令。",
-        )
+        advice
     };
+    let mut prepared = prepared;
+    if (prepared.hybrid || status == "needs_cloud_assistance") && prepared.run.route != "local" {
+        let mut payload: serde_json::Value =
+            serde_json::from_str(&prepared.request_body).map_err(|e| e.to_string())?;
+        payload["localReview"] = serde_json::json!({"outcome":status,"candidateFiles":extract_generated_files(&advice).len(),"request":"根据允许的资料独立生成完整结果；不要索取本地草稿或私有资料。"});
+        prepared.request_body = payload.to_string();
+        prepared.run.request_preview = prepared.request_body.clone();
+        status = "needs_cloud_assistance";
+        feedback = "本地初审已完成。交接仅附带预检结果与文件数量，不包含本地草稿。";
+    }
     let cloud_advice = parse_cloud_advice(&advice);
     let mut run = prepared.run;
     run.status = status.to_string();
@@ -3761,7 +3856,7 @@ async fn run_local_agent_task(
     run.feedback = feedback.to_string();
     update_agent_run_status(&run_id, status, feedback, &state)?;
     if let Some(conversation_id) = run.conversation_id.clone() {
-        let _ = save_conversation_message(
+        let msg = save_conversation_message(
             ConversationMessageInput {
                 conversation_id: Some(conversation_id),
                 title: None,
@@ -3772,21 +3867,21 @@ async fn run_local_agent_task(
             },
             &state,
         )?;
+        link_answer(&state, &run_id, &msg)?;
     }
-    state
-        .prepared_runs
-        .lock()
-        .map_err(|_| "任务状态被占用。".to_string())?
-        .insert(
-            run.id.clone(),
-            PreparedCloudRun {
-                run: run.clone(),
-                request_body: prepared.request_body,
-                local_request_body: prepared.local_request_body,
-                last_diagnostic: prepared.last_diagnostic,
-                repair_attempts: prepared.repair_attempts,
-            },
-        );
+    runs.insert(
+        run.id.clone(),
+        PreparedCloudRun {
+            run: run.clone(),
+            stamp: prepared.stamp,
+            hybrid: prepared.hybrid,
+            wants_files: prepared.wants_files,
+            request_body: prepared.request_body,
+            local_request_body: prepared.local_request_body,
+            last_diagnostic: prepared.last_diagnostic,
+            repair_attempts: prepared.repair_attempts,
+        },
+    );
     Ok(run)
 }
 
@@ -3800,7 +3895,7 @@ fn recent_cloud_context(
             .lock()
             .map_err(|_| "本地数据库被占用。".to_string())?;
         let mut statement = connection
-            .prepare("SELECT content FROM conversation_messages WHERE conversation_id = ?1 AND role = 'user' ORDER BY rowid DESC LIMIT 6")
+            .prepare("SELECT content FROM conversation_messages WHERE conversation_id = ?1 AND role = 'user' ORDER BY rowid DESC LIMIT 6 OFFSET 1")
             .map_err(|error| error.to_string())?;
         let rows = statement
             .query_map(params![conversation_id], |row| row.get::<_, String>(0))
@@ -5391,10 +5486,6 @@ fn extract_generated_files(advice: &str) -> Vec<GeneratedFile> {
         }
     }
     files
-        .into_iter()
-        .take(MAX_GENERATED_FILES)
-        .filter(|file| file.content.len() <= MAX_GENERATED_FILE_BYTES)
-        .collect()
 }
 
 fn scan_generated_content(content: &str) -> Result<(), String> {
@@ -5460,6 +5551,21 @@ fn apply_agent_advice_inner(
         .cloned()
         .ok_or_else(|| "任务已失效；请重新发起。".to_string())?;
     let approved = prepared.run.status == "approved";
+    if approved {
+        let bound: Option<String> = state
+            .database
+            .lock()
+            .map_err(|_| "数据库被占用")?
+            .query_row(
+                "SELECT workspace_id FROM agent_links WHERE run_id=?1",
+                [&input.run_id],
+                |r| r.get(0),
+            )
+            .map_err(|_| "任务记录已清理")?;
+        if bound.as_ref() != Some(&input.workspace_id) {
+            return Err("工作区与原批准位置不同，请重新审阅。".into());
+        }
+    }
     if !approved && !(allow_low_risk_auto_apply && prepared.run.status == "awaiting_approval") {
         return Err("写入建议前必须明确批准该受控步骤。".to_string());
     }
@@ -5472,6 +5578,7 @@ fn apply_agent_advice_inner(
         return Err("云端建议不满足低风险自动执行条件；请逐项审阅后手动批准。".to_string());
     }
     let files = extract_generated_files(&advice);
+    validate_batch(&files)?;
     if files.is_empty() {
         return Err("未识别到带有 file: 相对路径的代码文件。".to_string());
     }
@@ -5531,6 +5638,15 @@ fn apply_agent_advice_inner(
             return Err("AI 写入被阻止：路径超出工作区。".to_string());
         }
         let existed = target.exists();
+        if existed
+            && (!input.allow_existing_edits
+                || allow_low_risk_auto_apply
+                || !fs::canonicalize(&target)
+                    .map_err(|e| e.to_string())?
+                    .starts_with(&root))
+        {
+            return Err("目标文件已变化，停止写入。".into());
+        }
         if existed {
             let relative = safe_relative_path(&file.relative_path)?;
             let backup = backup_root.join(relative);
@@ -5566,6 +5682,24 @@ fn apply_agent_advice_inner(
         "已将经过路径校验的建议写入受控工作区；未覆盖已有文件。"
     };
     update_agent_run_status(&input.run_id, "files_written", feedback, state)?;
+    if let Some(item) = state
+        .prepared_runs
+        .lock()
+        .map_err(|_| "任务被占用")?
+        .get_mut(&input.run_id)
+    {
+        item.run.status = "files_written".into();
+        item.run.feedback = feedback.into();
+    }
+    state
+        .database
+        .lock()
+        .map_err(|_| "数据库被占用")?
+        .execute(
+            "UPDATE agent_links SET workspace_id=?1 WHERE run_id=?2",
+            params![input.workspace_id, input.run_id],
+        )
+        .map_err(|e| e.to_string())?;
     Ok(WorkspaceActionResult {
         status: "files_written".to_string(),
         written_files: written,
@@ -5607,8 +5741,16 @@ fn run_workspace_check(
         return Err("仅允许执行固定的构建/测试检查。".to_string());
     }
     let root = workspace_root(&input.workspace_id, &state)?;
+    if let Some(id) = &input.run_id {
+        let bound = task_workspace(AgentRunIdInput { run_id: id.clone() }, state.clone())?;
+        if !bound.is_some_and(|w| w.workspace_id == input.workspace_id) {
+            return Err("请使用此任务实际写入的工作区执行检查。".into());
+        }
+    }
     let mut parts = input.command.split_whitespace();
     let program = parts.next().ok_or_else(|| "检查命令无效。".to_string())?;
+    #[cfg(windows)]
+    let program = if program == "npm" { "npm.cmd" } else { program };
     let mut child = Command::new(program)
         .args(parts)
         .current_dir(&root)
@@ -5616,6 +5758,8 @@ fn run_workspace_check(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|_| "无法启动检查命令；请确认工具已安装。".to_string())?;
+    let stdout = drain_pipe(child.stdout.take().unwrap(), 32000);
+    let stderr = drain_pipe(child.stderr.take().unwrap(), 32000);
     let mut finished = false;
     for _ in 0..1_200 {
         if let Some(run_id) = &input.run_id {
@@ -5648,8 +5792,8 @@ fn run_workspace_check(
     if !finished {
         return Err("检查超过 10 分钟已停止；未执行其他操作。".to_string());
     }
-    let mut text = String::from_utf8_lossy(&command_output.stdout).to_string();
-    text.push_str(&String::from_utf8_lossy(&command_output.stderr));
+    let mut text = String::from_utf8_lossy(&stdout.join().unwrap_or_default()).to_string();
+    text.push_str(&String::from_utf8_lossy(&stderr.join().unwrap_or_default()));
     let output = text.chars().take(8_000).collect::<String>();
     let status = if command_output.status.success() {
         "check_complete"
@@ -5913,6 +6057,9 @@ fn clear_local_data(input: ClearLocalDataInput, state: State<'_, AppState>) -> R
     match input.scope.as_str() {
         "conversations" => {
             transaction
+                .execute("DELETE FROM agent_links", [])
+                .map_err(|e| e.to_string())?;
+            transaction
                 .execute("DELETE FROM conversation_messages", [])
                 .map_err(|error| error.to_string())?;
             transaction
@@ -5920,6 +6067,9 @@ fn clear_local_data(input: ClearLocalDataInput, state: State<'_, AppState>) -> R
                 .map_err(|error| error.to_string())?;
         }
         "audit" => {
+            transaction
+                .execute_batch("DELETE FROM agent_links;DELETE FROM agent_source_bindings;")
+                .map_err(|e| e.to_string())?;
             transaction
                 .execute("DELETE FROM metadata_audit", [])
                 .map_err(|error| error.to_string())?;
@@ -6375,13 +6525,29 @@ fn parse_ai_reply(content: &str) -> ParsedReply {
 }
 
 fn parse_cloud_advice(content: &str) -> CloudAdvice {
-    serde_json::from_str::<CloudAdvice>(content).unwrap_or_else(|_| CloudAdvice {
-        answer: content.to_string(),
+    let normalized = serde_json::from_str::<serde_json::Value>(content).ok();
+    let mut advice = serde_json::from_str::<CloudAdvice>(content).unwrap_or_else(|_| CloudAdvice {
+        answer: normalized
+            .as_ref()
+            .and_then(|v| v["answer"].as_str())
+            .unwrap_or(content)
+            .to_string(),
         assumptions: Vec::new(),
         files: Vec::new(),
         steps: Vec::new(),
-        uncertainties: vec!["云端未返回可验证的结构化建议。".to_string()],
-    })
+        uncertainties: vec!["返回格式不完整，请核对内容。".to_string()],
+    });
+    if advice.files.is_empty() {
+        advice.files = extract_generated_files(content)
+            .into_iter()
+            .map(|f| CloudAdviceFile {
+                path_hint: f.relative_path,
+                content: f.content,
+                purpose: "".into(),
+            })
+            .collect()
+    }
+    advice
 }
 
 #[tauri::command]
@@ -6960,6 +7126,12 @@ fn delete_conversation(
         .map_err(|error| error.to_string())?;
     transaction
         .execute(
+            "DELETE FROM agent_links WHERE conversation_id = ?1",
+            [&input.conversation_id],
+        )
+        .map_err(|e| e.to_string())?;
+    transaction
+        .execute(
             "DELETE FROM conversation_messages WHERE conversation_id = ?1",
             params![input.conversation_id],
         )
@@ -7145,7 +7317,11 @@ fn cancel_agent_run(input: AgentRunIdInput, state: State<'_, AppState>) -> Resul
 }
 
 #[tauri::command]
-fn approve_agent_step(input: AgentRunIdInput, state: State<'_, AppState>) -> Result<(), String> {
+fn approve_agent_step(
+    input: AgentRunIdInput,
+    workspace_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     let mut prepared = state
         .prepared_runs
         .lock()
@@ -7153,9 +7329,19 @@ fn approve_agent_step(input: AgentRunIdInput, state: State<'_, AppState>) -> Res
     let run = prepared
         .get_mut(&input.run_id)
         .ok_or_else(|| "任务已失效；请重新发起。".to_string())?;
-    if run.run.status != "awaiting_approval" && run.run.status != "awaiting_confirmation" {
+    if run.run.status != "awaiting_approval" {
         return Err("当前任务没有等待确认的高风险步骤。".to_string());
     }
+    workspace_root(&workspace_id, &state)?;
+    state
+        .database
+        .lock()
+        .map_err(|_| "数据库被占用")?
+        .execute(
+            "UPDATE agent_links SET workspace_id=?1 WHERE run_id=?2",
+            params![workspace_id, input.run_id],
+        )
+        .map_err(|e| e.to_string())?;
     run.run.status = "approved".to_string();
     run.run.feedback = "已批准受控工作区写入；仍不会覆盖工作区外文件或执行外部操作。".to_string();
     update_agent_run_status(&input.run_id, "approved", &run.run.feedback, &state)
@@ -7176,7 +7362,14 @@ fn retry_agent_run(input: AgentRunIdInput, state: State<'_, AppState>) -> Result
     ) {
         return Err("当前任务没有可重试的云端协作步骤。".to_string());
     }
+    if matches!(
+        run.run.status.as_str(),
+        "running_cloud" | "running_local" | "repairing_cloud"
+    ) {
+        return Err("任务仍在运行".into());
+    }
     run.run.advice = None;
+    run.run.cloud_advice = None;
     run.run.status = if run.run.route == "cloud_needs_confirmation" {
         "awaiting_confirmation"
     } else {
@@ -7185,8 +7378,11 @@ fn retry_agent_run(input: AgentRunIdInput, state: State<'_, AppState>) -> Result
     .to_string();
     run.run.feedback = "已重置协作步骤；将重新发送原有的脱敏请求包。".to_string();
     if let Some(diagnostic) = &run.last_diagnostic {
+        run.run.route = "cloud_needs_confirmation".into();
+        run.run.status = "awaiting_confirmation".into();
         run.request_body = serde_json::to_string(&serde_json::json!({"task": "根据以下经过脱敏的本地检查摘要，提供最小修复建议。", "diagnostic": diagnostic, "constraints": ["仅返回相对路径代码", "不请求完整日志或私密资料", "不执行外部操作"]})).map_err(|error| error.to_string())?;
     }
+    run.run.request_preview = run.request_body.clone();
     update_agent_run_status(&input.run_id, &run.run.status, &run.run.feedback, &state)?;
     Ok(run.run.clone())
 }
@@ -7237,6 +7433,7 @@ async fn auto_repair_agent_run(
         "正在请求自动最小修复；仅发送脱敏失败摘要。",
         &state,
     )?;
+    verify_destination(&state, &prepared, &config)?;
     let endpoint = chat_endpoint(&config.base_url);
     let response = reqwest::Client::builder().timeout(Duration::from_secs(45)).build()
         .map_err(|_| "无法建立安全云端连接。".to_string())?
@@ -7269,6 +7466,9 @@ async fn auto_repair_agent_run(
         let run = runs
             .get_mut(&input.run_id)
             .ok_or_else(|| "任务已失效；请重新发起。".to_string())?;
+        if run.run.status != "check_failed" {
+            return Err("任务状态已改变，修复结果未应用。".into());
+        }
         run.repair_attempts += 1;
         run.run.status = "approved".to_string();
         run.run.advice = Some(safe_advice);
@@ -7342,6 +7542,26 @@ fn prepare_agent_run(
         },
         &state,
     )?;
+    let requested = input.execution_preference.as_deref().unwrap_or("automatic");
+    let forced_local = [
+        "不要使用云端",
+        "禁止外发",
+        "禁止上传",
+        "不要发送",
+        "不要上传",
+        "仅本地",
+        "只在本地",
+        "不要联网",
+        "不使用云端",
+        "local only",
+        "offline only",
+    ]
+    .iter()
+    .any(|term| question.to_lowercase().contains(term));
+    let execution_preference = if forced_local { "local" } else { requested };
+    let hybrid = execution_preference == "hybrid";
+    let share_history = input.include_history.unwrap_or(false);
+    let wants_files = file_task(question);
     let scoped = input.scope.unwrap_or_default();
     let mut sources = ask_assistant(question.to_string(), state.clone())?;
     if !scoped.is_empty() {
@@ -7359,11 +7579,23 @@ fn prepare_agent_run(
     let (safe_question, question_redactions) = redact_with_custom_rules(question, &state)?;
     // Only prior user requests enter cloud context; local replies may contain restricted paths.
     let (cloud_context, context_redactions) =
-        recent_cloud_context(&user_message.conversation_id, &state)?;
+        if input.include_history.unwrap_or(false) && execution_preference != "local" {
+            recent_cloud_context(&user_message.conversation_id, &state)?
+        } else {
+            (Vec::new(), 0)
+        };
     let redactions = question_redactions + context_redactions;
     let mut allowed_sources = Vec::new();
     let mut source_redactions = 0;
-    for (index, source) in allowed.iter().take(8).enumerate() {
+    for (index, source) in allowed
+        .iter()
+        .take(if execution_preference == "local" {
+            0
+        } else {
+            8
+        })
+        .enumerate()
+    {
         let (summary, count) =
             summarize_source_for_cloud(source, &format!("source-{}", index + 1), &state)?;
         source_redactions += count;
@@ -7372,6 +7604,7 @@ fn prepare_agent_run(
     let request_payload = serde_json::json!({
         "task": safe_question,
         "priorUserRequests": cloud_context,
+        "deliverable": if wants_files {"files"} else {"answer"},
         "constraints": ["只返回建议和相对路径", "不请求、上传或推测本地受限资料", "不要执行外部操作"],
         "uploadAllowedSources": allowed_sources,
         "restrictedCapabilities": if restricted > 0 { vec![serde_json::json!({"id":"restricted-local-assets", "description": format!("本地有 {} 项受限资料可由本地 Agent 绑定；不上传原文或标识信息。", restricted), "constraints":["不得要求上传受限资料", "使用本地 asset://restricted/ 接口占位"]})] } else { Vec::new() },
@@ -7380,6 +7613,7 @@ fn prepare_agent_run(
     if serialized.len() > MAX_CLOUD_REQUEST_BYTES {
         return Err("脱敏后的云端请求包超过安全大小限制。".to_string());
     }
+    let excerpts = local_excerpts(&state, &sources)?;
     let local_sources = sources
         .iter()
         .take(12)
@@ -7387,6 +7621,7 @@ fn prepare_agent_run(
             serde_json::json!({
                 "name": source.name,
                 "pathHint": source.display_path,
+                "excerpt": excerpts.get(&source.id),
                 "note": source.note,
                 "tags": source.tags,
                 "restricted": source.cloud_policy != CloudPolicy::CloudAllowed,
@@ -7396,7 +7631,7 @@ fn prepare_agent_run(
     let local_request_body = serde_json::to_string(&serde_json::json!({
         "task": question,
         "sources": local_sources,
-        "instructions": "你是本地受控编码助手。仅返回 JSON 对象，字段为 answer、assumptions、files、steps、uncertainties。files 只能包含 pathHint（相对路径）、content、purpose。根据任务生成可直接写入的静态 HTML/CSS/JS 或项目文件；不得调用命令、不得联网、不得读取未列出的文件、不得返回绝对路径。"
+        "instructions": if !wants_files { "只根据本地资料分析并回答。仅返回 JSON 对象，answer 为回答，files 为空数组，不得编造事实。" } else {"你是本地受控编码助手。仅返回 JSON 对象，字段为 answer、assumptions、files、steps、uncertainties。files 只能包含 pathHint（相对路径）、content、purpose。根据任务生成可直接写入的静态 HTML/CSS/JS 或项目文件；不得调用命令、不得联网、不得读取未列出的文件、不得返回绝对路径。"}
     })).map_err(|error| error.to_string())?;
     let provider = cloud_config(&state)?;
     let complex = is_complex_task(
@@ -7404,15 +7639,19 @@ fn prepare_agent_run(
         sources.len(),
         get_runtime_status(state.clone()).model_installed,
     );
-    let execution_preference = input.execution_preference.as_deref().unwrap_or("automatic");
-    if !matches!(execution_preference, "automatic" | "local" | "cloud") {
+    let gallery = wants_files && deterministic_image_gallery_advice(question, &sources).is_some();
+    let provider_snapshot = provider.clone();
+    if !matches!(
+        execution_preference,
+        "automatic" | "local" | "cloud" | "hybrid"
+    ) {
         return Err("无效的模型路由偏好。".to_string());
     }
     let (route, reason, status, automatic, provider_id) = if execution_preference == "local" {
         (
             "local",
             "用户已选择本地模型；不会自动发送云端请求。",
-            if get_runtime_status(state.clone()).model_installed {
+            if gallery || get_runtime_status(state.clone()).model_installed {
                 "awaiting_local_execution"
             } else {
                 "local_only"
@@ -7424,7 +7663,7 @@ fn prepare_agent_run(
         let config = provider
             .filter(|config| config.configured)
             .ok_or_else(|| "请选择已配置且可用的云端模型，或改用自动/本地模型。".to_string())?;
-        if ask_count > 0 || config.review_each_request {
+        if ask_count > 0 || share_history || config.review_each_request {
             (
                 "cloud_needs_confirmation",
                 "用户已选择云端模型；包含每次询问资料或全局审阅开关，等待确认。",
@@ -7441,7 +7680,7 @@ fn prepare_agent_run(
                 Some(config.provider_id),
             )
         }
-    } else if !complex {
+    } else if !complex && !hybrid && !wants_files {
         (
             "local",
             "本地检索足以处理当前任务。",
@@ -7449,24 +7688,12 @@ fn prepare_agent_run(
             false,
             None,
         )
-    } else if get_runtime_status(state.clone()).model_installed {
+    } else if gallery || get_runtime_status(state.clone()).model_installed {
         let provider_id = provider
             .as_ref()
             .filter(|config| config.configured)
             .map(|config| config.provider_id.clone());
-        let route = if provider
-            .as_ref()
-            .is_some_and(|config| config.configured && config.auto_collaboration)
-        {
-            "cloud_auto"
-        } else if provider
-            .as_ref()
-            .is_some_and(|config| config.configured && config.review_each_request)
-        {
-            "cloud_needs_confirmation"
-        } else {
-            "local"
-        };
+        let route = local_route(provider.as_ref(), ask_count > 0 || share_history, hybrid);
         (
             route,
             "复杂任务先由本地 AI 基于已接入素材生成可审阅工作区方案；生成不足时再协作。",
@@ -7474,7 +7701,17 @@ fn prepare_agent_run(
             false,
             provider_id,
         )
-    } else if ask_count > 0
+    } else if hybrid && !provider.as_ref().is_some_and(|p| p.configured) {
+        (
+            "blocked",
+            "没有配置云端模型，已保留本地搜索结果。",
+            "local_only",
+            false,
+            None,
+        )
+    } else if hybrid
+        || share_history
+        || ask_count > 0
         || provider
             .as_ref()
             .map(|config| config.review_each_request)
@@ -7507,18 +7744,20 @@ fn prepare_agent_run(
         )
     };
     let redactions = redactions + source_redactions;
+    let sent_count = allowed_sources.len();
     let source_citations = build_source_citations(&sources);
     let run = AgentRun {
+        matches: sources.clone(),
         id: Uuid::new_v4().to_string(),
         route: route.into(),
         reason: reason.into(),
         provider_id,
         cloud_sent_automatically: automatic,
-        source_count: allowed.len(),
+        source_count: sent_count,
         restricted_source_count: restricted,
         redaction_count: redactions,
         status: status.into(),
-        package_preview: safe_run_preview(allowed.len(), restricted, redactions),
+        package_preview: safe_run_preview(sent_count, restricted, redactions),
         request_preview: serialized.clone(),
         feedback: if status == "awaiting_local_execution" {
             "本地 AI 即将生成受控工作区方案；只会提出相对路径文件，写入前仍需批准。".into()
@@ -7534,6 +7773,19 @@ fn prepare_agent_run(
     };
     store_agent_run(&run, &state)?;
     bind_agent_sources(&run.id, &sources, &state)?;
+    let stamp = {
+        let db = state.database.lock().map_err(|_| "数据库被占用")?;
+        db.execute(
+            "INSERT INTO agent_links(run_id,conversation_id,question_id) VALUES (?1,?2,?3)",
+            params![run.id, user_message.conversation_id, user_message.id],
+        )
+        .map_err(|e| e.to_string())?;
+        provider_snapshot
+            .as_ref()
+            .map(|c| policy_stamp(&db, &run.id, c))
+            .transpose()?
+            .unwrap_or_default()
+    };
     state
         .prepared_runs
         .lock()
@@ -7542,6 +7794,9 @@ fn prepare_agent_run(
             run.id.clone(),
             PreparedCloudRun {
                 run: run.clone(),
+                stamp,
+                hybrid,
+                wants_files,
                 request_body: serialized,
                 local_request_body,
                 last_diagnostic: None,
@@ -7550,7 +7805,15 @@ fn prepare_agent_run(
         );
     add_agent_event(&run.id, &run.status, &run.feedback, &state)?;
     // Every task receives a bounded local analysis before any optional cloud step.
-    let answer = local_agent_reply(question, &sources, &user_message.conversation_id, &state)?;
+    let answer = if status == "local_complete" {
+        local_agent_reply(question, &sources, &user_message.conversation_id, &state)?
+    } else {
+        format!(
+            "本地检索完成，找到 {} 项资料，其中 {} 项留在本机。",
+            sources.len(),
+            restricted
+        )
+    };
     let _ = save_conversation_message(
         ConversationMessageInput {
             conversation_id: Some(user_message.conversation_id),
@@ -7568,8 +7831,34 @@ fn prepare_agent_run(
 #[tauri::command]
 async fn run_cloud_collaboration(
     run_id: String,
+    confirmed_preview: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<AgentRun, String> {
+    {
+        let mut runs = state.prepared_runs.lock().map_err(|_| "任务被占用")?;
+        let p = runs.get_mut(&run_id).ok_or("任务不存在")?;
+        authorize_send(p, confirmed_preview.as_deref())?;
+        p.run.status = "running_cloud".into();
+    }
+    let result = send_cloud(run_id.clone(), state.clone()).await;
+    state
+        .cancelled_runs
+        .lock()
+        .map_err(|_| "任务被占用")?
+        .remove(&run_id);
+    if result.is_err() {
+        let mut runs = state.prepared_runs.lock().map_err(|_| "任务被占用")?;
+        if let Some(p) = runs.get_mut(&run_id) {
+            if p.run.status == "running_cloud" {
+                p.run.status = "cloud_failed".into();
+                p.run.feedback = "云端未完成。可重试，或重新准备任务。".into();
+                update_agent_run_status(&run_id, &p.run.status, &p.run.feedback, &state)?;
+            }
+        }
+    }
+    result
+}
+async fn send_cloud(run_id: String, state: State<'_, AppState>) -> Result<AgentRun, String> {
     let prepared = state
         .prepared_runs
         .lock()
@@ -7586,11 +7875,12 @@ async fn run_cloud_collaboration(
     let config = cloud_config(&state)?
         .filter(|config| config.configured)
         .ok_or_else(|| "未配置可用的云端提供商或密钥。".to_string())?;
+    verify_destination(&state, &prepared, &config)?;
     let api_key = cloud_key_entry(&config.provider_id)?
         .get_password()
         .map_err(|_| "无法从 Windows 凭据库读取云端密钥。".to_string())?;
     let endpoint = chat_endpoint(&config.base_url);
-    let body = serde_json::json!({"model": config.model, "messages":[{"role":"system","content":"你是受限协作助手。仅返回一个 JSON 对象，字段为 answer、assumptions、files、steps、uncertainties。files 仅可含 pathHint（相对路径）、content、purpose；默认只新增文件。若确有必要修改已有文件，必须在 purpose 中明确说明修改原因，并在 steps 中使用 write_file 且 risk=requires_confirmation；本地应用会显示二次确认并建立可恢复备份。不要调用工具、不要联网、不要要求敏感资料、不要返回绝对路径或命令。"},{"role":"user","content": prepared.request_body}], "temperature":0.2, "max_tokens":1200});
+    let body = serde_json::json!({"model": config.model, "messages":[{"role":"system","content":"你是受限协作助手。仅返回一个 JSON 对象，字段为 answer、assumptions、files、steps、uncertainties。files 仅可含 pathHint（相对路径）、content、purpose；默认只新增文件。若确有必要修改已有文件，必须在 purpose 中明确说明修改原因，并在 steps 中使用 write_file 且 risk=requires_confirmation；本地应用会显示二次确认并建立可恢复备份。不要调用工具、不要联网、不要要求敏感资料、不要返回绝对路径或命令。"},{"role":"user","content": prepared.request_body}], "temperature":0.2, "max_tokens":if prepared.wants_files {4096} else {1600}});
     let cancel_token = Arc::new(AtomicBool::new(false));
     state
         .cancelled_runs
@@ -7639,25 +7929,35 @@ async fn run_cloud_collaboration(
     let answer = value
         .pointer("/choices/0/message/content")
         .and_then(|value| value.as_str())
-        .unwrap_or("云端未返回可用建议。");
+        .ok_or("云端未返回可用建议。")?;
+    if value
+        .pointer("/choices/0/finish_reason")
+        .and_then(|s| s.as_str())
+        == Some("length")
+    {
+        return Err("云端输出被截断，请拆分任务后重试。".into());
+    }
+    let mut runs = state.prepared_runs.lock().map_err(|_| "任务被占用")?;
+    if !runs
+        .get(&run_id)
+        .is_some_and(|p| p.run.status == "running_cloud")
+    {
+        return Err("该请求已取消或过期。".into());
+    }
+    if answer.trim().is_empty() {
+        return Err("模型返回空内容".into());
+    }
     let (safe_answer, _) = redact_sensitive_text(answer);
     let cloud_advice = parse_cloud_advice(&safe_answer);
     let mut run = prepared.run;
-    run.status = "awaiting_approval".into();
+    let (status, feedback) = review(&safe_answer, prepared.wants_files, false);
+    run.status = status.into();
+    run.feedback = feedback.into();
     run.advice = Some(safe_answer.clone());
     run.cloud_advice = Some(cloud_advice);
-    run.feedback = format!(
-        "云端建议已返回（{} 字）。如需写入受控工作区，请先批准该步骤。",
-        safe_answer.chars().count()
-    );
-    let connection = state
-        .database
-        .lock()
-        .map_err(|_| "本地数据库被占用。".to_string())?;
-    connection.execute("UPDATE agent_runs SET status = ?1, feedback = ?2, updated_at = datetime('now') WHERE id = ?3", params![run.status, run.feedback, run.id]).map_err(|error| error.to_string())?;
-    drop(connection);
+    update_agent_run_status(&run_id, status, feedback, &state)?;
     if let Some(conversation_id) = run.conversation_id.clone() {
-        save_conversation_message(
+        let msg = save_conversation_message(
             ConversationMessageInput {
                 conversation_id: Some(conversation_id),
                 title: None,
@@ -7668,27 +7968,34 @@ async fn run_cloud_collaboration(
             },
             &state,
         )?;
+        link_answer(&state, &run_id, &msg)?;
     }
-    state
-        .prepared_runs
-        .lock()
-        .map_err(|_| "任务状态被占用。".to_string())?
-        .insert(
-            run.id.clone(),
-            PreparedCloudRun {
-                run: run.clone(),
-                request_body: prepared.request_body,
-                local_request_body: prepared.local_request_body,
-                last_diagnostic: prepared.last_diagnostic,
-                repair_attempts: prepared.repair_attempts,
-            },
-        );
+    runs.insert(
+        run.id.clone(),
+        PreparedCloudRun {
+            run: run.clone(),
+            stamp: prepared.stamp,
+            hybrid: prepared.hybrid,
+            wants_files: prepared.wants_files,
+            request_body: prepared.request_body,
+            local_request_body: prepared.local_request_body,
+            last_diagnostic: prepared.last_diagnostic,
+            repair_attempts: prepared.repair_attempts,
+        },
+    );
     Ok(run)
 }
 
 #[tauri::command]
 fn ask_assistant(question: String, state: State<'_, AppState>) -> Result<Vec<IndexItem>, String> {
-    let terms = model_terms(&question, &state);
+    let mut terms = model_terms(&question, &state);
+    if question.contains("图片") || question.to_lowercase().contains("image") {
+        terms.extend(
+            [".jpg", ".jpeg", ".png", ".webp", ".gif"]
+                .into_iter()
+                .map(String::from),
+        );
+    }
     if terms.is_empty() {
         return Ok(Vec::new());
     }
@@ -9064,6 +9371,10 @@ fn main() {
             list_metadata_audit,
             get_agent_preferences,
             save_agent_preferences,
+            coordination::task_workspace,
+            coordination::use_local_draft,
+            coordination::list_task_cards,
+            coordination::open_task_card,
             prepare_agent_run,
             run_local_agent_task,
             run_cloud_collaboration,
