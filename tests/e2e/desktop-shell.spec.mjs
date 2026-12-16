@@ -163,8 +163,11 @@ test('hybrid collaboration preserves drafts, confirms the exact preview and isol
 
 test('desktop composer remains readable and reachable on a laptop',async({page})=>{
   await page.getByTestId('nav-assistant').click();
-  for (const width of [1440,1024]) {
-    await page.setViewportSize({width,height:900});
+  await expect(page.locator('.sidebar .assistant-history')).toBeVisible();
+  for (const [width,height] of [[1440,900],[1024,768],[980,680]]) {
+    await page.setViewportSize({width,height});
+    await expect(page.locator('.prompt-list')).toBeInViewport();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     const area=await page.locator('#question').boundingBox();
     expect(area.width).toBeGreaterThan(360);
     await expect(page.locator('#ask-form button[type=submit]')).toBeInViewport();

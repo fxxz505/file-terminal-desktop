@@ -1005,14 +1005,10 @@ test('Codex-style workbench keeps files in a right inspector and offers local an
   assert.match(styles, /\.inspector-open main\{margin-right:420px/);
 });
 
-test('AI workbench conversation history uses the expanded dark sidebar language', async () => {
+test('AI workbench places chat and task history in the shared navigation rail', async () => {
   const shell = await readFile(new URL('../src/main.ts', import.meta.url), 'utf8');
-  assert.match(shell, /assistant-history-section/);
-  assert.match(shell, /assistant-history-brand/);
-  assert.match(shell, /assistant-history-new/);
-  assert.match(shell, /assistant-history-foot/);
+  assert.match(shell, /<\/nav>\$\{activeView === 'assistant' \? historyRail/);
+  assert.match(shell, /data-history="chat"/);
+  assert.match(shell, /data-history="tasks"/);
   assert.match(shell, /data-new-conversation/);
-  const styles = await readFile(new URL('../src/styles.css', import.meta.url), 'utf8');
-  assert.match(styles, /\.assistant-history\{[^}]*background:#17212f/);
-  assert.match(styles, /\.assistant-history \.conversation-item\.active/);
 });
