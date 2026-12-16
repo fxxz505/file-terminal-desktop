@@ -7979,6 +7979,17 @@ fn search_documents(
     input: SearchDocumentsInput,
     state: State<'_, AppState>,
 ) -> Result<SearchDocumentsResult, String> {
+    let connection = state
+        .database
+        .lock()
+        .map_err(|_| "本地数据库被占用。".to_string())?;
+    query_documents(input, &connection)
+}
+
+fn query_documents(
+    input: SearchDocumentsInput,
+    connection: &Connection,
+) -> Result<SearchDocumentsResult, String> {
     let query = input.query.trim();
     if query.is_empty() || query.chars().count() > 500 {
         return Err("搜索内容不能为空且不能超过 500 个字符。".to_string());
@@ -7986,7 +7997,11 @@ fn search_documents(
     let page_size = input.page_size.unwrap_or(30).clamp(1, 100);
     let page = input.page.unwrap_or(0);
     let offset = page.saturating_mul(page_size);
-    let terms = extract_search_terms(query);
+    // Manual searches are literal. Synonyms added for assistant prompts are not mandatory filters.
+    let terms: Vec<_> = query.split_whitespace().collect();
+    if terms.len() > 12 {
+        return Err("请将搜索词缩减到 12 个以内。".to_string());
+    }
     if terms.is_empty() {
         return Ok(SearchDocumentsResult {
             items: Vec::new(),
@@ -7998,12 +8013,19 @@ fn search_documents(
     }
     let pattern = terms
         .iter()
-        .map(|term| format!("%{}%", term.replace('%', r"\%").replace('_', r"\_")))
+        .map(|term| {
+            format!(
+                "%{}%",
+                term.replace('\\', r"\\")
+                    .replace('%', r"\%")
+                    .replace('_', r"\_")
+            )
+        })
         .collect::<Vec<_>>();
     let mut predicates = Vec::new();
     let mut values = Vec::<Value>::new();
     for term in &pattern {
-        predicates.push("(index_items.name LIKE ? ESCAPE '\\' OR index_items.path LIKE ? ESCAPE '\\' OR index_items.note LIKE ? ESCAPE '\\' OR index_items.tags_json LIKE ? ESCAPE '\\' OR folder_refs.note LIKE ? ESCAPE '\\' OR folder_refs.tags_json LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM index_content_fts WHERE index_content_fts.item_id = index_items.id AND index_content_fts.content LIKE ? ESCAPE '\\'))".to_string());
+        predicates.push("(index_items.name LIKE ? ESCAPE '\\' OR index_items.path LIKE ? ESCAPE '\\' OR index_items.note LIKE ? ESCAPE '\\' OR index_items.tags_json LIKE ? ESCAPE '\\' OR folder_refs.note LIKE ? ESCAPE '\\' OR folder_refs.tags_json LIKE ? ESCAPE '\\' OR index_items.id IN (SELECT item_id FROM index_content_fts WHERE content LIKE ? ESCAPE '\\'))".to_string());
         for _ in 0..7 {
             values.push(Value::Text(term.clone()));
         }
@@ -8034,10 +8056,6 @@ fn search_documents(
     let where_clause = predicates.join(" AND ");
     let from_clause =
         " FROM index_items INNER JOIN folder_refs ON index_items.folder_id = folder_refs.id ";
-    let connection = state
-        .database
-        .lock()
-        .map_err(|_| "本地数据库被占用。".to_string())?;
     let total_sql = format!("SELECT COUNT(*){from_clause} WHERE {where_clause}");
     let total = connection
         .query_row(&total_sql, params_from_iter(values.iter()), |row| {
@@ -8049,7 +8067,7 @@ fn search_documents(
     item_values.push(Value::Integer(offset as i64));
     let item_sql = format!(
         "SELECT index_items.id, index_items.item_type, index_items.name, index_items.path, index_items.note, index_items.tags_json, folder_refs.cloud_policy, index_items.cloud_policy, \
-        (CASE WHEN index_items.name LIKE ? ESCAPE '\\' THEN 4 ELSE 0 END + CASE WHEN index_items.note LIKE ? ESCAPE '\\' OR index_items.tags_json LIKE ? ESCAPE '\\' THEN 3 ELSE 0 END + CASE WHEN EXISTS (SELECT 1 FROM index_content_fts WHERE index_content_fts.item_id = index_items.id AND index_content_fts.content LIKE ? ESCAPE '\\') THEN 2 ELSE 0 END) AS score{from_clause} WHERE {where_clause} ORDER BY score DESC, index_items.name COLLATE NOCASE ASC LIMIT ? OFFSET ?"
+        (CASE WHEN index_items.name LIKE ? ESCAPE '\\' THEN 4 ELSE 0 END + CASE WHEN index_items.note LIKE ? ESCAPE '\\' OR index_items.tags_json LIKE ? ESCAPE '\\' THEN 3 ELSE 0 END + CASE WHEN index_items.id IN (SELECT item_id FROM index_content_fts WHERE content LIKE ? ESCAPE '\\') THEN 2 ELSE 0 END) AS score, index_items.content_status, index_items.content_reason_code, index_items.extracted_chars, index_items.content_indexed_at{from_clause} WHERE {where_clause} ORDER BY score DESC, index_items.name COLLATE NOCASE ASC, index_items.id ASC LIMIT ? OFFSET ?"
     );
     // Bind scoring terms separately, then filters and stable SQLite LIMIT ? OFFSET ? pagination.
     let score_pattern = pattern.first().cloned().unwrap_or_default();
@@ -8082,14 +8100,16 @@ fn search_documents(
                     CloudPolicy::from_database(&item_policy),
                 ),
                 score: row.get(8)?,
-                content_status: "pending".to_string(),
-                content_reason_code: None,
-                extracted_chars: 0,
-                content_indexed_at: None,
+                content_status: row.get(9)?,
+                content_reason_code: row.get(10)?,
+                extracted_chars: row.get(11)?,
+                content_indexed_at: row.get(12)?,
             })
         })
         .map_err(|error| format!("读取搜索结果失败：{error}"))?;
-    let items = rows.filter_map(Result::ok).collect();
+    let items = rows
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("读取搜索结果失败：{error}"))?;
     Ok(SearchDocumentsResult {
         items,
         total,
@@ -9327,6 +9347,72 @@ mod preview_tests {
                 .unwrap(),
             "[\"keep\"]"
         );
+    }
+
+    #[test]
+    fn document_search_preserves_chinese_terms_and_index_status() {
+        let connection = Connection::open_in_memory().unwrap();
+        initialize_database(&connection).unwrap();
+        connection.execute_batch(r#"
+          INSERT INTO folder_refs (id, root_path, name, note, tags_json, cloud_policy, imported_at)
+          VALUES ('f','D:/fixture','素材','','[]','local_only',datetime('now'));
+          INSERT INTO index_items(id,folder_id,item_type,name,path,note,tags_json,cloud_policy,content_status,extracted_chars)
+          VALUES ('a','f','file','游戏说明.txt','D:/fixture/游戏说明.txt','','["中文"]','inherit','indexed',4);
+          INSERT INTO index_content_fts(item_id,content) VALUES ('a','项目正文');
+        "#).unwrap();
+        let result = super::query_documents(
+            super::SearchDocumentsInput {
+                query: "游戏 正文".into(),
+                folder_id: None,
+                item_type: None,
+                tag: Some("中文".into()),
+                page: None,
+                page_size: None,
+            },
+            &connection,
+        )
+        .unwrap();
+        assert_eq!(result.total, 1);
+        assert_eq!(result.items[0].content_status, "indexed");
+        assert_eq!(result.items[0].extracted_chars, 4);
+    }
+
+    #[test]
+    #[ignore = "local search latency benchmark"]
+    fn benchmark_document_search_10k() {
+        let connection = Connection::open_in_memory().unwrap();
+        initialize_database(&connection).unwrap();
+        connection.execute_batch(r#"
+        INSERT INTO folder_refs (id, root_path, name, note, tags_json, cloud_policy, imported_at)
+        VALUES ('f','D:/fixture','素材','','[]','local_only',datetime('now'));
+        WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<10000)
+        INSERT INTO index_items(id,folder_id,item_type,name,path,note,tags_json,cloud_policy,content_status)
+        SELECT CAST(n AS TEXT),'f','file','资料'||n||'.txt','D:/fixture/'||n,'','["标签"]','inherit','indexed' FROM seq;
+        INSERT INTO index_content_fts(item_id,content) SELECT id,'项目正文'||id||' '||hex(zeroblob(512)) FROM index_items;
+        "#).unwrap();
+        for query in ["资料9999", "标签", "正文9999"] {
+            let mut samples = Vec::new();
+            for _ in 0..21 {
+                let start = std::time::Instant::now();
+                let result = super::query_documents(
+                    super::SearchDocumentsInput {
+                        query: query.into(),
+                        folder_id: None,
+                        item_type: None,
+                        tag: None,
+                        page: None,
+                        page_size: None,
+                    },
+                    &connection,
+                )
+                .unwrap();
+                samples.push(start.elapsed());
+                assert_eq!(result.total, if query == "标签" { 10000 } else { 1 });
+            }
+            let cold = samples.remove(0);
+            samples.sort();
+            println!("{query} cold={cold:?} p95={:?}", samples[18]);
+        }
     }
 
     #[test]
