@@ -438,6 +438,9 @@ test('local crew submits only reviewed sources and survives navigation',async({p
       if(c==='preview_crew_review')return {provider:'demo',endpoint:'https://example.org',body:'[1] Ship Friday.',ticket:'once'};
       if(c==='send_crew_review'){(window.sentPeer??=[]).push(a);jobs[0].peer='复核 [1] <script>bad()</script>';return;}
       if(c==='edit_crew'){const j=jobs[0];j.original??=j.report;j.revision++;j.report=a.text??j.original;return;}
+      if(c==='control_crew'&&a.action==='schedule'){
+        const job=jobs.find(j=>j.id===a.id);job.due=a.due;delete job.position;return;
+      }
       if(c==='control_crew'&&a.action==='next'){jobs.find(j=>j.id===a.id).position=1;return;}
       if(c==='control_crew'){jobs[0].phase=a.action==='stop'?'stopped':'ready';jobs[0].report='## 分析草稿\n[1] <script>bad()</script>';return;}
       return old(c,a);
@@ -492,6 +495,30 @@ test('local crew submits only reviewed sources and survives navigation',async({p
   await page.locator('[data-job=c]').click();
   await page.locator('[data-control=next]').click();
   await expect(page.locator('[data-job=c] small')).toHaveText('下一项');
+  await page.locator('[data-group=pending]').click();
+  await expect(page.locator('[data-job]')).toHaveCount(1);
+  await page.locator('[data-control=set-date]').click();
+  await page.locator('#queue-time').fill('2020-01-01T10:00');
+  await page.locator('[data-control=schedule]').click();
+  await expect(page.locator('#queue-time:invalid')).toBeVisible();
+  const tomorrow=await page.evaluate(()=>{
+    const t=new Date(Date.now()+86400000);
+    return new Date(+t-t.getTimezoneOffset()*60000).toISOString().slice(0,16);
+  });
+  await page.locator('#queue-time').fill(tomorrow);
+  await page.locator('[data-control=schedule]').click();
+  await expect(page.locator('[data-job=c] small')).toHaveText('已预约');
+  await page.locator('[data-group=later]').click();
+  await expect(page.locator('[data-job=c] time')).toHaveText(tomorrow.replace('T',' '));
+  await page.locator('#crew-search').pressSequentially('abc');
+  await expect(page.locator('.queue-empty')).toBeVisible();
+  await page.locator('[data-reset-crew]').click();
+  await page.locator('#crew-search').fill('未配置');
+  await page.evaluate(()=>{window.crewJobs[2].phase='checking';});
+  await expect(page.locator('[data-group=active] b')).toHaveText('1');
+  await expect(page.locator('#crew-search')).toBeFocused();
+  await expect(page.locator('#crew-search')).toHaveValue('未配置');
+  await expect(page.locator('[data-job]')).toHaveCount(1);
   await page.locator('[data-job=b]').click();
   await expect(page.locator('[data-control=merge-peer]')).toHaveCount(0);
   await expect(page.locator('[data-control=copy-peer]')).toBeVisible();

@@ -35,3 +35,21 @@
 .crew-wide .crew-grid{display:block}.crew-wide .crew-list{display:none}.crew-wide .crew-steps,.crew-wide .crew-plan,.crew-wide .peer:not(:has(pre,[role])){display:none}
 .crew-wide .peer-grid>div+div{border-left:1px solid #e1e6f2;padding-left:20px}.crew-wide .peer-text,.crew-wide .crew-report{max-height:54vh}
 .crew [data-control=wide]{color:#373b98;background:#eceefe}.crew [data-control=delete]{color:#995249}
+
+/* Task queue */
+.queue-bar,.queue-bar>div,.queue-date,.queue-date label {display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.queue-bar {padding:10px 18px;justify-content:space-between;border-bottom:1px solid var(--line);gap:10px}
+.queue-bar button {background:none;border:none;padding:8px 10px;border-radius:8px;color:var(--muted);font-size:13px}
+.queue-bar b {font-weight:500;margin-left:4px;font-variant-numeric:tabular-nums}
+.queue-bar button:hover {background:var(--rail)}
+.queue-bar button[aria-pressed=true] {background:var(--ink);color:white}
+#app #crew-search {width:190px;margin:0;border:1px solid var(--line);font-size:13px;padding:8px 12px;border-radius:9px}
+.queue-empty {text-align:center;padding:54px 10px;color:var(--muted)}
+.queue-empty button {margin-left:10px}
+.queue-date {font-size:13px;color:var(--muted);margin-bottom:14px}
+.queue-date input {font:inherit;padding:6px;border:1px solid var(--line);border-radius:6px}
+.crew-list time {font-size:12px;color:var(--muted)}
+.crew-list [data-phase]::before {content:"";display:inline-block;width:7px;height:7px;background:currentColor;border-radius:50%;margin-right:6px}
+#app .crew-list :is([data-phase=reading],[data-phase=writing],[data-phase=revising]) {color:#b2441f}
+#app .crew-grid article {min-width:0}
+@media(max-width:1150px){.queue-bar {padding:10px}.queue-bar button {padding:7px}.queue-bar>div {gap:2px}#app #crew-search {width:145px}}

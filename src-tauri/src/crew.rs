@@ -105,13 +105,7 @@ pub(super) fn enqueue_crew(
         return Err("请填写有效的协作目标".into());
     }
     let due = due.unwrap_or(0);
-    let now = SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| "请检查系统时间")?
-        .as_secs() as i64;
-    if due != 0 && !(now + 1..=now + 366 * 86400).contains(&due) {
-        return Err("请设置未来一年内的启动时间".into());
-    }
+    validate_due(due)?;
     let (_, texts, _) = reviewed_sources(&files, &state, true)?;
     let refs = serde_json::to_string(&(
         files.iter().map(|f| &f.id).collect::<Vec<_>>(),
@@ -147,6 +141,32 @@ pub(super) fn list_crew(state: State<'_, AppState>) -> Result<Vec<Job>, String> 
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
 }
+fn validate_due(due: i64) -> Result<(), String> {
+    let now = SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| "请检查系统时间")?
+        .as_secs() as i64;
+    if due != 0 && !(now + 1..=now + 366 * 86400).contains(&due) {
+        return Err("请设置未来一年内的启动时间".into());
+    }
+    Ok(())
+}
+
+fn reschedule(db: &Connection, id: &str, due: i64) -> Result<(), String> {
+    if due == 0 {
+        return Err("请选择未来的启动时间".into());
+    }
+    validate_due(due)?;
+    let changed = db.execute(
+        "UPDATE crew_jobs SET due=?2,priority=0,updated=CURRENT_TIMESTAMP WHERE id=?1 AND phase='queued' AND ?2>unixepoch()",
+        params![id, due],
+    ).map_err(|e| e.to_string())?;
+    if changed != 1 {
+        return Err("任务已开始或预约时间已过，请刷新后重试".into());
+    }
+    Ok(())
+}
+
 fn control(db: &Connection, id: &str, action: &str) -> Result<(), String> {
     let sql=match action{
  "next"=>"UPDATE crew_jobs SET priority=(SELECT max(priority)+1 FROM crew_jobs),updated=CURRENT_TIMESTAMP WHERE id=?1 AND id IN (SELECT id FROM crew_pending)",
@@ -164,9 +184,13 @@ fn control(db: &Connection, id: &str, action: &str) -> Result<(), String> {
 pub(super) fn control_crew(
     id: String,
     action: String,
+    due: Option<i64>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let db = state.database.lock().map_err(|_| "数据库被占用")?;
+    if action == "schedule" {
+        return reschedule(&db, &id, due.unwrap_or_default());
+    }
     control(&db, &id, &action)
 }
 struct Run {
@@ -624,6 +648,26 @@ mod tests {
         assert_eq!(claim(&db).unwrap().unwrap().id, "c");
         assert_eq!(claim(&db).unwrap().unwrap().id, "b");
         assert!(claim(&db).unwrap().is_none());
+    }
+    #[test]
+    fn rescheduling_releases_priority_and_cannot_steal_active_work() {
+        let db = Connection::open_in_memory().unwrap();
+        init(&db).unwrap();
+        db.execute_batch("INSERT INTO crew_jobs(id,goal,refs,phase) VALUES('a','a','','queued'),('b','b','','queued'),('c','c','','queued')").unwrap();
+        let now: i64 = db
+            .query_row("SELECT unixepoch()", [], |r| r.get(0))
+            .unwrap();
+        control(&db, "c", "next").unwrap();
+        for invalid in [0, now - 1, now + 367 * 86400] {
+            assert!(reschedule(&db, "c", invalid).is_err());
+        }
+        reschedule(&db, "c", now + 3600).unwrap();
+        reschedule(&db, "c", now + 7200).unwrap();
+        assert_eq!(claim(&db).unwrap().unwrap().id, "a");
+        assert!(reschedule(&db, "a", now + 3600).is_err());
+        control(&db, "c", "now").unwrap();
+        assert_eq!(claim(&db).unwrap().unwrap().id, "b");
+        assert_eq!(claim(&db).unwrap().unwrap().id, "c");
     }
     #[test]
     fn scheduled_jobs_do_not_block_immediate_work() {

@@ -666,7 +666,7 @@ function render() {
   }
   const focused = document.activeElement;
   const cursor = (focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement) &&
-    ['question','crew-edit','library-filter','history-filter','search-question','search-filter'].includes(focused.id)
+    ['question','crew-edit','crew-search','library-filter','history-filter','search-question','search-filter'].includes(focused.id)
     ? { id:focused.id, start:focused.selectionStart, end:focused.selectionEnd, scroll:focused.scrollTop } : null;
   const listScroll = app.querySelector('.assistant-history-list')?.scrollTop;
   const pages: Record<View, { title: string; subtitle: string; content: string }> = {
