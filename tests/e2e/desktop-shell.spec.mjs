@@ -426,7 +426,11 @@ test('local crew submits only reviewed sources and survives navigation',async({p
       if(c==='review_excerpts')return ['Ship Friday.'];
       if(c==='enqueue_crew'){window.submitted=a;jobs.push({id:'a',revision:0,nodes:[{title:'核对时间',result:'周五'}],goal:a.goal,phase:'writing',progress:'整理完成',updated:'12:00',report:''});return 'a';}
       if(c==='list_crew')return jobs.map(j=>({...j}));
+      window.crewJobs=jobs;
+      if(c==='preview_crew_review')return {provider:'demo',endpoint:'https://example.org',body:'[1] Ship Friday.',ticket:'once'};
+      if(c==='send_crew_review'){(window.sentPeer??=[]).push(a);jobs[0].peer='复核 [1] <script>bad()</script>';return;}
       if(c==='edit_crew'){const j=jobs[0];j.original??=j.report;j.revision++;j.report=a.text??j.original;return;}
+      if(c==='control_crew'&&a.action==='next'){jobs.find(j=>j.id===a.id).position=1;return;}
       if(c==='control_crew'){jobs[0].phase=a.action==='stop'?'stopped':'ready';jobs[0].report='## 分析草稿\n[1] <script>bad()</script>';return;}
       return old(c,a);
     };
@@ -445,6 +449,23 @@ test('local crew submits only reviewed sources and survives navigation',async({p
   await page.getByTestId('nav-tasks').click();await page.locator('[data-control=retry]').click();
   await expect(page.locator('.crew-report')).toContainText('<script>bad()</script>');
   await expect(page.locator('.crew-report script')).toHaveCount(0);
+  await page.locator('[data-control=preview-peer]').click();
+  await expect(page.locator('.peer pre')).toHaveText('[1] Ship Friday.');
+  await page.locator('[data-control=dismiss-peer]').click();
+  expect(await page.evaluate(()=>window.sentPeer)).toBeUndefined();
+  await page.locator('[data-control=preview-peer]').click();
+  await page.locator('[data-control=confirm-peer]').click();
+  await expect(page.locator('.peer-text')).toContainText('复核 [1]');
+  await expect(page.locator('.peer-text script')).toHaveCount(0);
+  await page.locator('[data-control=wide]').click();
+  await expect(page.locator('.crew-list')).toBeHidden();
+  expect(await page.locator('.peer-grid').evaluate(el=>el.children[1].offsetLeft>el.children[0].offsetLeft)).toBe(true);
+  await page.locator('[data-control=wide]').click();
+  await page.locator('[data-control=merge-peer]').click();
+  await expect(page.locator('#crew-edit')).toHaveValue(/云端独立意见/);
+  await page.locator('[data-control=discard]').click();
+  await expect(page.locator('.crew-report')).not.toContainText('云端独立意见');
+  expect(await page.evaluate(()=>window.sentPeer)).toEqual([{id:'a',preview:{provider:'demo',endpoint:'https://example.org',body:'[1] Ship Friday.',ticket:'once'}}]);
   await page.locator('.crew-plan>summary').click();
   await expect(page.locator('.crew-plan details summary')).toContainText('核对时间');
   const download=page.waitForEvent('download');
@@ -457,5 +478,14 @@ test('local crew submits only reviewed sources and survives navigation',async({p
   page.once('dialog',dialog=>dialog.accept());
   await page.locator('[data-control=restore]').click();
   await expect(page.locator('.crew-report')).toContainText('分析草稿');
+  await page.evaluate(()=>window.crewJobs.push({...window.crewJobs[0],id:'b',phase:'extracts',goal:'未配置模型'},{...window.crewJobs[0],id:'c',phase:'queued',position:2,goal:'紧急复核',peer:null}));
+  await page.getByTestId('nav-assistant').click();
+  await page.getByTestId('nav-tasks').click();
+  await page.locator('[data-job=c]').click();
+  await page.locator('[data-control=next]').click();
+  await expect(page.locator('[data-job=c] small')).toHaveText('下一项');
+  await page.locator('[data-job=b]').click();
+  await expect(page.locator('[data-control=merge-peer]')).toHaveCount(0);
+  await expect(page.locator('[data-control=copy-peer]')).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(980);
 });

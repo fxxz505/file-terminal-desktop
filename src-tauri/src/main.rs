@@ -9507,6 +9507,8 @@ fn main() {
             crew::list_crew,
             crew::control_crew,
             crew::edit_crew,
+            crew::peer::preview_crew_review,
+            crew::peer::send_crew_review,
             run_local_agent_task,
             run_cloud_collaboration,
             cancel_agent_run,

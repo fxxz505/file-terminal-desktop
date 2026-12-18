@@ -1,4 +1,5 @@
 use super::*;
+pub(super) mod peer;
 
 #[derive(Serialize)]
 pub(super) struct Job {
@@ -12,10 +13,21 @@ pub(super) struct Job {
     original: Option<String>,
     revision: i64,
     due: i64,
+    peer: Option<String>,
+    position: Option<i64>,
 }
 
 pub(super) fn init(db: &Connection) -> Result<(), String> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS crew_jobs(id TEXT PRIMARY KEY,goal TEXT NOT NULL,refs TEXT NOT NULL,phase TEXT NOT NULL,progress TEXT NOT NULL DEFAULT '',report TEXT NOT NULL DEFAULT '',updated TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,epoch INTEGER NOT NULL DEFAULT 0)").map_err(|e|e.to_string())?;
+    ensure_column(db, "crew_jobs", "priority", "INTEGER NOT NULL DEFAULT 0")?;
+    db.execute_batch(
+        "CREATE TEMP VIEW IF NOT EXISTS crew_pending AS
+        SELECT id, row_number() OVER (ORDER BY priority DESC,rowid) AS position
+        FROM crew_jobs WHERE phase='queued' AND due<=unixepoch()",
+    )
+    .map_err(|e| e.to_string())?;
+    ensure_column(db, "crew_jobs", "peer", "TEXT")?;
+    ensure_column(db, "crew_jobs", "ticket", "TEXT NOT NULL DEFAULT ''")?;
     ensure_column(db, "crew_jobs", "nodes", "TEXT NOT NULL DEFAULT '[]'")?;
     ensure_column(db, "crew_jobs", "original", "TEXT")?;
     ensure_column(db, "crew_jobs", "revision", "INTEGER NOT NULL DEFAULT 0")?;
@@ -114,7 +126,7 @@ pub(super) fn enqueue_crew(
 #[tauri::command]
 pub(super) fn list_crew(state: State<'_, AppState>) -> Result<Vec<Job>, String> {
     let db = state.database.lock().map_err(|_| "数据库被占用")?;
-    let mut stmt=db.prepare("SELECT id,goal,phase,progress,report,updated,nodes,original,revision,due FROM crew_jobs ORDER BY updated DESC,rowid DESC").map_err(|e|e.to_string())?;
+    let mut stmt=db.prepare("SELECT id,goal,phase,progress,report,updated,nodes,original,revision,due,peer,position FROM crew_jobs LEFT JOIN crew_pending USING(id) ORDER BY updated DESC,crew_jobs.rowid DESC").map_err(|e|e.to_string())?;
     let rows = stmt
         .query_map([], |r| {
             Ok(Job {
@@ -128,6 +140,8 @@ pub(super) fn list_crew(state: State<'_, AppState>) -> Result<Vec<Job>, String> 
                 original: r.get(7)?,
                 revision: r.get(8)?,
                 due: r.get(9)?,
+                peer: r.get(10)?,
+                position: r.get(11)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -135,10 +149,11 @@ pub(super) fn list_crew(state: State<'_, AppState>) -> Result<Vec<Job>, String> 
 }
 fn control(db: &Connection, id: &str, action: &str) -> Result<(), String> {
     let sql=match action{
+ "next"=>"UPDATE crew_jobs SET priority=(SELECT max(priority)+1 FROM crew_jobs),updated=CURRENT_TIMESTAMP WHERE id=?1 AND id IN (SELECT id FROM crew_pending)",
  "now"=>"UPDATE crew_jobs SET due=0,updated=CURRENT_TIMESTAMP WHERE id=?1 AND phase='queued' AND due>0",
- "stop"=>"UPDATE crew_jobs SET phase='stopped',progress='',due=0,epoch=epoch+1,updated=CURRENT_TIMESTAMP WHERE id=?1 AND phase IN ('queued','reading','writing','checking','revising')",
- "retry"=>"UPDATE crew_jobs SET phase='queued',progress='',epoch=epoch+1,updated=CURRENT_TIMESTAMP WHERE id=?1 AND phase IN ('failed','stopped','extracts')",
- "delete"=>"DELETE FROM crew_jobs WHERE id=?1 AND phase IN ('failed','stopped','ready','extracts')",
+ "stop"=>"UPDATE crew_jobs SET phase='stopped',priority=0,progress='',due=0,epoch=epoch+1,updated=CURRENT_TIMESTAMP WHERE id=?1 AND phase IN ('queued','reading','writing','checking','revising')",
+ "retry"=>"UPDATE crew_jobs SET phase='queued',progress='',ticket='',epoch=epoch+1,updated=CURRENT_TIMESTAMP WHERE id=?1 AND phase IN ('failed','stopped','extracts') AND ticket NOT LIKE 'sending:%'",
+ "delete"=>"DELETE FROM crew_jobs WHERE id=?1 AND phase IN ('failed','stopped','ready','extracts') AND ticket NOT LIKE 'sending:%'",
  _=>return Err("无效操作".into())};
     if db.execute(sql, [id]).map_err(|e| e.to_string())? != 1 {
         return Err("任务状态已变化".into());
@@ -162,7 +177,7 @@ struct Run {
     parallel: bool,
 }
 fn claim(db: &Connection) -> rusqlite::Result<Option<Run>> {
-    db.query_row("UPDATE crew_jobs SET phase='reading',epoch=epoch+1,updated=CURRENT_TIMESTAMP WHERE rowid=(SELECT rowid FROM crew_jobs WHERE phase='queued' AND due<=unixepoch() ORDER BY rowid LIMIT 1) RETURNING id,epoch,goal,refs,parallel",[],|r|Ok(Run{parallel:r.get(4)?,id:r.get(0)?,epoch:r.get(1)?,goal:r.get(2)?,refs:r.get(3)?})).optional()
+    db.query_row("UPDATE crew_jobs SET phase='reading',priority=0,epoch=epoch+1,updated=CURRENT_TIMESTAMP WHERE id=(SELECT id FROM crew_pending WHERE position=1) RETURNING id,epoch,goal,refs,parallel",[],|r|Ok(Run{parallel:r.get(4)?,id:r.get(0)?,epoch:r.get(1)?,goal:r.get(2)?,refs:r.get(3)?})).optional()
 }
 impl Run {
     fn save(
@@ -539,6 +554,7 @@ pub(super) fn start(app: AppHandle) {
     thread::spawn(move || {
         let state = app.state::<AppState>();
         if let Ok(db) = state.database.lock() {
+            let _ = db.execute("UPDATE crew_jobs SET ticket='' WHERE ticket<>''", []);
             let _ = recover(&db);
         }
         loop {
@@ -561,6 +577,21 @@ pub(super) fn start(app: AppHandle) {
 mod tests {
     use super::*;
     #[test]
+    fn review_locks_retry_until_send_finishes() {
+        let db = Connection::open_in_memory().unwrap();
+        init(&db).unwrap();
+        db.execute("INSERT INTO crew_jobs(id,goal,refs,phase,ticket) VALUES('a','demo','','extracts','sending:abc')", []).unwrap();
+        assert!(control(&db, "a", "retry").is_err());
+        assert!(control(&db, "a", "delete").is_err());
+        db.execute("UPDATE crew_jobs SET ticket='preview'", [])
+            .unwrap();
+        control(&db, "a", "retry").unwrap();
+        let ticket: String = db
+            .query_row("SELECT ticket FROM crew_jobs", [], |r| r.get(0))
+            .unwrap();
+        assert!(ticket.is_empty());
+    }
+    #[test]
     fn restart_and_retry_fence_out_stale_results() {
         let db = Connection::open_in_memory().unwrap();
         init(&db).unwrap();
@@ -577,6 +608,20 @@ mod tests {
         assert!(retry.save(&db, "failed", "", None).is_err());
         new.save(&db, "ready", "", Some("current")).unwrap();
         assert!(control(&db, "a", "stop").is_err());
+        assert_eq!(claim(&db).unwrap().unwrap().id, "b");
+        assert!(claim(&db).unwrap().is_none());
+    }
+    #[test]
+    fn move_next_preserves_active_job_and_reservations() {
+        let db = Connection::open_in_memory().unwrap();
+        init(&db).unwrap();
+        db.execute_batch("INSERT INTO crew_jobs(id,goal,refs,phase,due) VALUES('a','a','','queued',0),('b','b','','queued',0),('c','c','','queued',0),('d','d','','queued',unixepoch()+3600)").unwrap();
+        let active = claim(&db).unwrap().unwrap();
+        assert!(control(&db, "a", "next").is_err());
+        assert!(control(&db, "d", "next").is_err());
+        control(&db, "c", "next").unwrap();
+        active.save(&db, "ready", "", None).unwrap();
+        assert_eq!(claim(&db).unwrap().unwrap().id, "c");
         assert_eq!(claim(&db).unwrap().unwrap().id, "b");
         assert!(claim(&db).unwrap().is_none());
     }
