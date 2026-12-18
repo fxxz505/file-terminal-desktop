@@ -55,6 +55,7 @@ test.beforeEach(async ({ page }) => {
 test('search respects page size and clears stale results and filters', async ({ page }) => {
   await page.getByTestId('nav-search').click();
   const input = page.getByTestId('search-question');
+  await page.locator('.filter-options summary').click();
   await page.locator('#search-filter').fill('标签');
   await input.fill('资料');
   await input.press('Enter');
@@ -113,7 +114,7 @@ test('diagnostics exports only safe fields and retries failed indexing', async (
   const { readFile } = await import('node:fs/promises');
   const report = JSON.parse(await readFile(await download.path(), 'utf8'));
   expect(report.items).toEqual([{ contentStatus: 'failed' }]);
-  await page.locator('[data-view="tasks"]').click();
+  await page.getByTestId('nav-tasks').click();
   await page.locator('.retry-task').click();
   await expect(page.getByTestId('task-list')).toContainText('queued');
   await page.getByText('返回诊断').click();
@@ -238,4 +239,74 @@ test('filter folders by note and jump to search with the keyboard', async ({page
   await page.keyboard.press('Escape');
   await expect(page.locator('#launcher')).toHaveCount(0);
   await expect(page.locator('#search-question')).toHaveValue('保留搜索草稿');
+});
+
+test('browse folders, navigate history and restore focus after preview on a laptop', async ({page})=>{
+  await page.setViewportSize({width:980,height:680});
+  await page.evaluate(()=>{
+    const original=window.__TAURI_INTERNALS__.invoke;
+    const item=(name,path,itemType='file')=>({name,path,displayPath:path,id:path,itemType,tags:[],note:'',cloudPolicy:'local_only',itemCount:3});
+    window.__TAURI_INTERNALS__.invoke=async(command,args)=>{
+      if(command==='list_folder_refs') return [{id:'1',name:'项目',path:'D:/项目',displayPath:'D:/项目',note:'',tags:[],itemCount:3,cloudPolicy:'local_only'}];
+      if(command==='list_folder_children') return args.path==='D:/项目'?[item('设计','D:/项目/设计','folder')]:['10.txt','2.txt'].map(name=>item(name,args.path+'/'+name));
+      if(command==='preview_file') return {name:'2.txt',path:args.path,displayPath:args.path,kind:'text',content:'预览正文'};
+      return original(command,args);
+    };
+  });
+  await page.locator('#refresh').click();
+  await page.locator('.folder-ref-button').click();
+  await expect(page.locator('.drive-folder')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.drive-item').first()).toContainText('2.txt');
+  await page.keyboard.press('Control+f');
+  await expect(page.locator('#library-filter')).toBeFocused();
+  await page.keyboard.type('2');
+  await expect(page.locator('.drive-row:visible')).toHaveCount(1);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.preview-body')).toHaveText('预览正文');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.drive-item').first()).toBeFocused();
+  await page.locator('[data-depth="0"]').click();
+  await page.keyboard.press('Alt+ArrowLeft');
+  await expect(page.locator('[aria-current=page]')).toHaveText('设计');
+  await page.keyboard.press('Alt+ArrowRight');
+  await expect(page.locator('[aria-current=page]')).toHaveText('我的资料');
+  await page.keyboard.press('Alt+ArrowLeft');
+  await expect(page.locator('[aria-current=page]')).toHaveText('设计');
+  await page.keyboard.press('Alt+ArrowUp');
+  await expect(page.locator('[aria-current=page]')).toHaveText('项目');
+  await page.getByTestId('nav-settings').click();
+  await page.locator('[data-pref=local]').click();
+  await expect(page.locator('#register-local-model')).toBeVisible();
+  await page.locator('[data-pref=cloud]').click();
+  await expect(page.locator('.cloud-provider-settings')).toBeVisible();
+  await page.getByTestId('nav-workspace').click();
+  await expect(page.locator('[aria-current=page]')).toHaveText('项目');
+  await expect(page.locator('.right-inspector.is-open')).toHaveCount(0);
+});
+
+test('folder selection imports immediately and late directory reads cannot reopen a previous page',async({page})=>{
+  await page.evaluate(()=>{
+    const original=window.__TAURI_INTERNALS__.invoke;
+    let imported=false;
+    window.__TAURI_INTERNALS__.invoke=async(command,args)=>{
+      if(command==='plugin:dialog|open') return 'D:/Docs';
+      if(command==='import_folder') { imported=args.input.path==='D:/Docs'; return 1; }
+      if(command==='list_folder_refs' && imported) return [{id:'docs',name:'Docs',path:'D:/Docs',displayPath:'D:/Docs',note:'',tags:[],itemCount:1,cloudPolicy:'local_only'}];
+      if(command==='list_folder_children') return new Promise(resolve=>{window.finishDirectory=()=>resolve([])});
+      return original(command,args);
+    };
+  });
+  const dialogs=[];
+  page.on('dialog',async dialog=>{dialogs.push(dialog.type());await dialog.dismiss()});
+  await page.locator('#choose-folder').click();
+  await expect(page.locator('#import-status')).toContainText('已接入');
+  expect(dialogs).toEqual([]);
+  await page.locator('.folder-ref-button').click();
+  await page.getByTestId('nav-assistant').click();
+  await page.evaluate(()=>window.finishDirectory());
+  await expect(page.locator('#question')).toBeVisible();
+  await page.getByTestId('nav-workspace').click();
+  await expect(page.locator('[aria-current=page]')).toHaveText('我的资料');
 });

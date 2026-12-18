@@ -786,7 +786,7 @@ test('assistant workbench combines the task timeline and AI conversation while c
   assert.match(shell, /cloudProviderSettings\(\)/);
   assert.match(shell, /云端 AI 配置/);
   assert.doesNotMatch(shell, /data-testid="nav-conversations"/);
-  assert.doesNotMatch(shell, /data-testid="nav-tasks"/);
+  assert.match(shell, /data-testid="nav-tasks" data-view="tasks"/);
   assert.match(shell, /form-warning/);
   assert.match(styles, /\.form-warning/);
   assert.match(styles, /\.control-cluster/);

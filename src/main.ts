@@ -236,7 +236,7 @@ function mediaGallery() {
   const cards = images.map(item => {
     const thumbnail = mediaThumbnails.get(item.id);
     const image = thumbnail ? `<img src="data:${thumbnail.mimeType};base64,${thumbnail.content}" alt="${escapeHtml(item.name)}">` : '<span class="gallery-placeholder">未生成</span>';
-    return `<button class="media-card preview-file" data-path="${escapeHtml(item.path)}">${image}<b>${escapeHtml(item.name)}</b><small>${thumbnail?.cached ? '来自本地缓存' : '仅本机缓存'}</small></button>`;
+    return `<button class="media-card preview-file" data-path="${escapeHtml(item.path ?? item.displayPath)}">${image}<b>${escapeHtml(item.name)}</b><small>${thumbnail?.cached ? '来自本地缓存' : '仅本机缓存'}</small></button>`;
   }).join('');
   return `<section class="media-gallery"><header><div><b>图库浏览</b><span>缩略图仅写入应用数据目录，不会改动原文件；PDF 首页缩略图需要本机 pdftoppm 渲染器。</span></div><div><button class="quiet" id="build-media-thumbnails" ${isWorking || !images.length ? 'disabled' : ''}>生成当前缩略图</button><button class="quiet" id="clear-thumbnail-cache" ${isWorking ? 'disabled' : ''}>清理缓存</button></div></header>${images.length ? `<div class="media-grid">${cards}</div>` : '<p>当前搜索结果没有可展示的图片或 PDF。</p>'}</section>`;
 }
@@ -267,7 +267,7 @@ function searchPanel() {
   const semanticNote = appliedSearchMode === 'semantic' ? '语义向量排序（完全本机）' : appliedSearchMode === 'embedding_fallback_fts' ? '未配置 embedding 模型，已回退 FTS' : '关键词 / FTS 搜索';
   const embeddingModel = embeddingModels.find(model => model.active);
   const progressText = embeddingProgress ? `正在建立向量索引：${embeddingProgress.completed}/${embeddingProgress.total}${embeddingProgress.failed ? `，失败 ${embeddingProgress.failed}` : ''}` : embeddingModel ? `当前 embedding：${escapeHtml(embeddingModel.displayName)}${embeddingModel.dimensions ? ` · ${embeddingModel.dimensions} 维` : ''}` : '未配置本地 embedding 模型';
-  return `<section class="search-page"><div class="library-title"><h1>查找资料</h1><span>${semanticNote}</span></div><form id="search-form"><div class="large-search">${icons.search}<input data-testid="search-question" id="search-question" aria-label="搜索资料" value="${escapeHtml(searchQuery)}" placeholder="例如：游戏、Steam、项目资料"><button type="submit" ${isWorking ? 'disabled' : ''}>搜索</button></div><div class="search-filters"><label>模式 <select id="search-mode"><option value="fts" ${searchMode === 'fts' ? 'selected' : ''}>关键词（FTS）</option><option value="semantic" ${searchMode === 'semantic' ? 'selected' : ''}>语义向量</option></select></label><label>标签 <input class="search-filter" id="search-filter" value="${escapeHtml(searchFilter)}" placeholder="例如：游戏"></label><label>资料夹 <select id="search-folder-filter"><option value="">全部资料夹</option>${folderOptions}</select></label><label>类型 <select id="search-type-filter"><option value="">文件和文件夹</option><option value="file" ${searchTypeFilter === 'file' ? 'selected' : ''}>仅文件</option><option value="folder" ${searchTypeFilter === 'folder' ? 'selected' : ''}>仅文件夹</option></select></label></div><button type="button" class="quiet" id="reset-search" ${isWorking ? 'disabled' : ''}>清空搜索与筛选</button></form><details class="advanced-search" ${searchMode === 'semantic' ? 'open' : ''}><summary>语义检索、文字识别与音视频转写</summary><section class="semantic-search"><b>本地语义检索</b><span>${progressText}</span><button class="quiet" id="register-embedding-model" ${isWorking ? 'disabled' : ''}>选择 embedding GGUF</button><button class="quiet" id="build-embedding-index" ${isWorking || !embeddingModel ? 'disabled' : ''}>建立 / 更新向量索引</button></section>${mediaTasksPanel()}</details><button class="quiet" id="toggle-media-gallery">${mediaGalleryOpen ? '收起图库' : '图库浏览'}</button>${mediaGallery()}${resultRows(!searchQuery ? '输入检索词后，结果会在这里显示真实路径。' : isWorking ? '正在搜索…' : error ? '搜索未完成，请重试。' : '没有匹配的资料，请更换关键词或放宽筛选条件。')}<div class="search-paging"><button class="quiet" id="search-page-previous" ${previousDisabled}>上一页</button><span>${searchTotal ? `第 ${searchPage + 1} 页，共 ${searchTotal} 项` : '暂无搜索结果'}</span><button class="quiet" id="search-page-next" ${nextDisabled}>下一页</button></div></section>`;
+  return `<section class="search-page"><form id="search-form"><div class="large-search">${icons.search}<input data-testid="search-question" id="search-question" aria-label="搜索资料" value="${escapeHtml(searchQuery)}" placeholder="例如：游戏、Steam、项目资料"><button type="submit" ${isWorking ? 'disabled' : ''}>搜索</button></div><details class="filter-options" ${searchFilter || searchFolderFilter || searchTypeFilter || searchMode==='semantic'?'open':''}><summary>筛选条件 · ${semanticNote}</summary><div class="search-filters"><label>模式 <select id="search-mode"><option value="fts" ${searchMode === 'fts' ? 'selected' : ''}>关键词（FTS）</option><option value="semantic" ${searchMode === 'semantic' ? 'selected' : ''}>语义向量</option></select></label><label>标签 <input class="search-filter" id="search-filter" value="${escapeHtml(searchFilter)}" placeholder="例如：游戏"></label><label>资料夹 <select id="search-folder-filter"><option value="">全部资料夹</option>${folderOptions}</select></label><label>类型 <select id="search-type-filter"><option value="">文件和文件夹</option><option value="file" ${searchTypeFilter === 'file' ? 'selected' : ''}>仅文件</option><option value="folder" ${searchTypeFilter === 'folder' ? 'selected' : ''}>仅文件夹</option></select></label></div><button type="button" class="quiet" id="reset-search" ${isWorking ? 'disabled' : ''}>清空搜索与筛选</button></details></form><details class="advanced-search" ${searchMode === 'semantic' ? 'open' : ''}><summary>语义检索、文字识别与音视频转写</summary><section class="semantic-search"><b>本地语义检索</b><span>${progressText}</span><button class="quiet" id="register-embedding-model" ${isWorking ? 'disabled' : ''}>选择 embedding GGUF</button><button class="quiet" id="build-embedding-index" ${isWorking || !embeddingModel ? 'disabled' : ''}>建立 / 更新向量索引</button></section>${mediaTasksPanel()}</details><button class="quiet" id="toggle-media-gallery">${mediaGalleryOpen ? '收起图库' : '图库浏览'}</button>${mediaGallery()}${resultRows(!searchQuery ? '输入检索词后，结果会在这里显示真实路径。' : isWorking ? '正在搜索…' : error ? '搜索未完成，请重试。' : '没有匹配的资料，请更换关键词或放宽筛选条件。')}<div class="search-paging" ${searchTotal?'':'hidden'}><button class="quiet" id="search-page-previous" ${previousDisabled}>上一页</button><span>${searchTotal ? `第 ${searchPage + 1} 页，共 ${searchTotal} 项` : '暂无搜索结果'}</span><button class="quiet" id="search-page-next" ${nextDisabled}>下一页</button></div></section>`;
 }
 
 function conversationPage() {
@@ -497,36 +497,71 @@ function assistantPanel() {
     <section class="assistant-details"><details ${rulesWarning || governance || backup ? 'open' : ''}><summary>敏感规则与本地数据治理</summary><section class="sensitive-rules"><header><div><b>本地敏感规则</b><span>规则仅在准备云端请求时生效；无匹配的规则会阻止外发。</span></div></header>${rulesWarning}<form id="sensitive-rule-form"><input id="sensitive-rule-name" maxlength="80" placeholder="规则名称，例如：客户编号"><input id="sensitive-rule-pattern" maxlength="500" placeholder="正则表达式，例如：CLIENT-[0-9]+"><button class="quiet" type="submit">添加规则</button></form>${ruleList}</section><section class="governance-controls"><b>本地数据治理</b><span>导出不包含 API Key、云端原始请求或原始受限资料。</span><div class="control-cluster"><button class="quiet" id="create-encrypted-backup">创建加密备份</button><button class="quiet" id="restore-encrypted-backup">选择加密备份恢复</button><button class="quiet" id="scan-sensitive-index">生成敏感扫描报告</button><button class="quiet" id="load-metadata-audit">查看元数据审计</button><button class="quiet" id="export-local-governance">导出治理摘要</button><button class="quiet danger" id="clear-local-data" data-clear-scope="conversations">清理对话</button><button class="quiet danger" id="clear-local-data" data-clear-scope="audit">清理审计</button><button class="quiet danger" id="clear-local-data" data-clear-scope="rules">清理规则</button></div>${backup}${sensitiveReport}${auditReport}${governance}</section></details></section>${agentResults.length && !fresh ? resultRows('受限资料不会外发。', agentResults) : ''}</section>`;
 }
 
+type LocationStep = { id: string; name: string; path: string };
+let route: LocationStep[] = [];
+let children: FolderEntry[] = [];
+let past: LocationStep[][] = [], future: LocationStep[][] = [];
+let navigationId = 0, previewId = 0;
+let sortBy: 'name' | 'type' = 'name';
+let ascending = true;
+const natural = new Intl.Collator('zh-CN', { numeric:true, sensitivity:'base' });
+function glyph(path: string) {
+  return `<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg>`;
+}
+const refreshIcon = glyph('M20 11a8 8 0 1 0-2 6M20 5v6h-6');
+function fileType(item: FolderEntry | FolderRef) {
+  if (!('itemType' in item)) return item.sourceStatus === 'missing' ? '原位置不可用' : `${item.itemCount} 项索引`;
+  if (item.itemType === 'folder') return '文件夹';
+  return item.name.match(/\.([a-z0-9]{1,8})$/i)?.[1].toUpperCase() || '文件';
+}
 function folderList() {
-  if (!folderRefs.length) return '';
-  return `<div class="imported-folders">${folderRefs.map(folder => `<div class="folder-reference-row"><button class="folder-ref folder-ref-button metadata-target" data-folder-id="${escapeHtml(folder.id)}" data-target-type="folder" data-target-id="${escapeHtml(folder.id)}" data-note="${escapeHtml(folder.note)}" data-tags="${escapeHtml(JSON.stringify(folder.tags))}" data-cloud-policy="${folder.cloudPolicy}" data-name="${escapeHtml(folder.name)}"><span>${icons.folder}</span><div><b>${escapeHtml(folder.name)}</b><small>${escapeHtml(folder.displayPath)}</small>${folder.note ? `<p>${escapeHtml(folder.note)}</p>` : ''}${metadataLine(folder.tags, folder.cloudPolicy)}</div><em>${folder.sourceStatus === 'missing' ? '原位置不可用' : `${folder.itemCount} 项索引`}</em></button><button class="quiet danger remove-folder-reference" data-folder-id="${escapeHtml(folder.id)}">移除引用</button></div>`).join('')}</div>`;
+  const rows: (FolderEntry | FolderRef)[] = route.length ? [...children] : [...folderRefs];
+  const folder = (item: FolderEntry | FolderRef) => !('itemType' in item) || item.itemType === 'folder';
+  rows.sort((a,b) => Number(folder(b)) - Number(folder(a)) || (ascending ? 1 : -1) *
+    ((sortBy === 'type' && natural.compare(fileType(a),fileType(b))) || natural.compare(a.name,b.name)));
+  return rows.map(item => {
+    const root = !route.length;
+    const id = escapeHtml(item.id), name = escapeHtml(item.name);
+    const detail = [item.note,...item.tags].filter(Boolean).join(' · ');
+    const policy = {inherit:'继承上级',local_only:'仅本机', ask_each_time:'每次询问', cloud_allowed:'允许云端'}[item.cloudPolicy];
+    return `<div class="drive-row ${root?'folder-reference-row':''}">
+      <button class="drive-item metadata-target ${root?'folder-ref-button':folder(item)?'drive-folder':'preview-file'}" data-folder-id="${id}" data-target-type="${root?'folder':'item'}" data-target-id="${id}" data-note="${escapeHtml(item.note)}" data-tags="${escapeHtml(JSON.stringify(item.tags))}" data-cloud-policy="${item.cloudPolicy}" data-name="${name}" data-path="${escapeHtml(item.path ?? item.displayPath)}" title="${escapeHtml(item.displayPath)}">
+        <span class="drive-name"><i class="${folder(item)?'directory':''}">${folder(item)?icons.folder:icons.file}</i><span><b>${name}</b>${root || detail ? `<small>${escapeHtml(root?item.displayPath:detail)}</small>`:''}</span></span>
+        <span>${fileType(item)}</span><span class="policy">${policy}</span>
+      </button>
+      ${root?`<button class="drive-tool" data-refresh-folder-id="${id}" title="刷新索引：${name}">${refreshIcon}<span class="sr-text">刷新：${name}</span></button>`:''}
+      <button class="drive-tool more" aria-label="更多操作：${name}" title="备注、标签和权限">•••</button></div>`;
+  }).join('');
 }
-
-function folderBrowser() {
-  if (!activeFolder) return '';
-  const currentPath = browserPath ?? activeFolder.path;
-  return `<section class="folder-browser panel" data-testid="folder-browser"><header><div><small>INLINE BROWSER</small><h2>${escapeHtml(activeFolder.name)}</h2><span>${escapeHtml(displayPath(browserPath ?? activeFolder.displayPath))}</span></div><div><button class="quiet" id="browser-back" ${browserHistory.length ? '' : 'disabled'}>返回上级</button><button class="quiet" id="browser-reveal">在资源管理器中打开</button><button class="quiet" id="close-browser">关闭</button></div></header><div class="browser-items">${folderEntries.length ? folderEntries.map(entry => `<button class="browser-entry ${entry.itemType === 'folder' ? 'browser-folder' : 'preview-file'} metadata-target" data-target-type="item" data-target-id="${escapeHtml(entry.id)}" data-note="${escapeHtml(entry.note)}" data-tags="${escapeHtml(JSON.stringify(entry.tags))}" data-cloud-policy="${entry.cloudPolicy}" data-name="${escapeHtml(entry.name)}" data-path="${escapeHtml(entry.path)}"><span>${entry.itemType === 'folder' ? icons.folder : icons.file}</span><b>${escapeHtml(entry.name)}</b><small>${escapeHtml(entry.displayPath)}</small>${metadataLine(entry.tags, entry.cloudPolicy)}</button>`).join('') : `<p>此文件夹为空。</p>`}</div><input type="hidden" value="${escapeHtml(currentPath)}"></section>`;
-}
-
 function workspacePanel() {
+  if (activeView !== 'workspace') return '';
+  const inside = route.length > 0;
+  const sort = (key:typeof sortBy,label:string) => `<button data-sort="${key}">${label}${sortBy===key?ascending?' ↑':' ↓':''}</button>`;
+  return `<section class="drive" data-testid="folder-browser">
+    <div class="drive-bar">
+      <button id="go-back" title="后退 (Alt+←)" ${past.length?'':'disabled'}>${glyph('M20 12H4m7-7-7 7 7 7')}</button>
+      <button id="go-forward" title="前进 (Alt+→)" ${future.length?'':'disabled'}>${glyph('M4 12h16m-7-7 7 7-7 7')}</button>
+      <button id="go-up" title="上一级 (Alt+↑)" ${inside?'':'disabled'}>${glyph('M12 20V4m-7 7 7-7 7 7')}</button>
+      <div class="crumbs">${['我的资料',...route.map(step=>step.name)].map((name,i)=>`<button data-depth="${i}" title="${escapeHtml(name)}" ${i===route.length?'aria-current="page"':''}>${escapeHtml(name)}</button>`).join('<span>›</span>')}</div>
+      <button id="refresh" title="刷新 (F5)">${refreshIcon}</button>
+      <input type="search" id="library-filter" aria-label="筛选当前目录" placeholder="筛选当前目录   Ctrl+F" value="${escapeHtml(libraryQuery)}">
+    </div>
+    ${inside?`<div class="drive-location"><span>${escapeHtml(displayPath(route[route.length-1].path))}</span><button class="quiet" id="drive-reveal">在资源管理器中打开</button></div>`:''}
+    ${inside || folderRefs.length?`<div class="drive-head">${sort('name','名称')}${sort('type',inside?'类型':'索引状态')}<span class="policy">云端权限</span></div>
+    <div class="imported-folders drive-list">${folderList()}</div><p id="library-empty" hidden>${inside&&!children.length?'此文件夹为空':'没有匹配的项目'}</p>`:
+    `<div class="drive-empty">${folderArt}<h2>从一个文件夹开始</h2><p>拖入文件夹，或从电脑中选择文件夹建立索引。原文件保留在原位置。</p><button class="primary" id="choose-folder">选择本机文件夹</button></div>`}
+    <footer id="file-upload-drop"><span id="drive-count"></span><span>拖入文件到这里，保存本机副本</span><button class="quiet" data-import-files>${icons.upload} 导入文件</button></footer>
+  </section>`;
+}
+
+function modelPanel() {
   const percent = progress?.total ? Math.min(100, Math.round((progress.completed / progress.total) * 100)) : 0;
   const modelState = stateChip(status.modelInstalled, '未安装', '已安装');
   const runtimeState = stateChip(status.runtimeInstalled, '待下载', '已就绪');
   const models = localModels.map(model => `<div class="model-row"><button class="model-item ${model.active ? 'active' : ''}" data-local-model-id="${escapeHtml(model.id)}"><b>${escapeHtml(model.displayName)}</b><small>${escapeHtml(displayPath(model.path))}</small>${model.active ? '<em>当前使用</em>' : ''}</button><button class="quiet danger delete-local-model" data-delete-local-model-id="${escapeHtml(model.id)}">移除记录</button></div>`).join('');
-  const folderActions = folderRefs.length ? `<div class="folder-index-actions">${folderRefs.map(folder => `<button class="quiet" data-refresh-folder-id="${escapeHtml(folder.id)}">刷新：${escapeHtml(folder.name)}</button>`).join('')}</div>` : '';
-  return `<section class="workspace-view">
-    <div class="library-title"><h1>我的资料</h1>
-      ${folderRefs.length ? `<input type="search" id="library-filter" aria-label="筛选文件夹" placeholder="名称、路径、标签或备注" value="${escapeHtml(libraryQuery)}">` : ''}<button class="quiet" id="refresh">刷新状态</button></div>
-    ${folderList()}${folderActions}<p id="library-empty" hidden>没有匹配的文件夹，请更换关键词。</p>
-    <section class="intake ${folderRefs.length ? 'compact' : ''}">
-      <div class="drop-target">${folderArt}<div><h2>拖入文件夹</h2><p>在原位置建立索引，保留目录结构。</p>
-        <button class="primary" id="choose-folder">选择本机文件夹</button></div></div>
-      <div id="file-upload-drop"><div class="paper-art">${icons.upload}</div><div><h2>拖入文件</h2><p>复制到本机资料库，原文件不变。</p>
-        <button class="quiet" data-import-files>选择文件上传</button></div></div>
-    </section>
-    <section class="setup panel"><div class="setup-heading"><div><h2>本地 AI</h2><p>当前模型：${escapeHtml(status.activeModelName || '未选择')}</p></div>
+  return `    <section class="setup panel"><div class="setup-heading"><div><h2>本地 AI</h2><p>当前模型：${escapeHtml(status.activeModelName || '未选择')}</p></div>
       <div class="ready-summary">${status.runtimeInstalled && status.modelInstalled ? `${icons.check} 助手已可用` : '待配置'}</div></div>
-    <div class="setup-grid"><article><div class="setup-icon">${icons.download}</div><div class="setup-copy"><b>本地推理引擎</b><span>llama.cpp Windows CPU 引擎</span></div>${runtimeState}<button class="quiet setup-button" id="download-runtime" ${isWorking || status.runtimeInstalled ? 'disabled' : ''}>下载</button></article><article><div class="setup-icon">${icons.spark}</div><div class="setup-copy"><b>默认中文模型</b><span>Qwen2.5 1.5B Instruct · Q4_K_M</span></div>${modelState}<button class="primary setup-button" id="download-model" ${isWorking || status.modelInstalled ? 'disabled' : ''}>下载并启用</button></article></div><section class="local-models"><header><b>本地模型</b><button class="quiet" id="register-local-model">选择本地 GGUF 模型</button></header>${models || '<p>也可以使用电脑上已有的模型。</p>'}</section>${progress ? `<div class="progress"><div><b>${progress.kind === 'model' ? `正在从 ${escapeHtml(progress.source ?? '模型源')} 下载 Qwen2.5 1.5B 模型` : '正在下载本地推理运行时'}</b><span>${percent ? `${percent}% · ${bytes(progress.completed)} / ${bytes(progress.total)}` : bytes(progress.completed)}</span></div><i><span style="width:${percent}%"></span></i></div>` : ''}</section></section>`;
+    <div class="setup-grid"><article><div class="setup-icon">${icons.download}</div><div class="setup-copy"><b>本地推理引擎</b><span>llama.cpp Windows CPU 引擎</span></div>${runtimeState}<button class="quiet setup-button" id="download-runtime" ${isWorking || status.runtimeInstalled ? 'disabled' : ''}>下载</button></article><article><div class="setup-icon">${icons.spark}</div><div class="setup-copy"><b>默认中文模型</b><span>Qwen2.5 1.5B Instruct · Q4_K_M</span></div>${modelState}<button class="primary setup-button" id="download-model" ${isWorking || status.modelInstalled ? 'disabled' : ''}>下载并启用</button></article></div><section class="local-models"><header><b>本地模型</b><button class="quiet" id="register-local-model">选择本地 GGUF 模型</button></header>${models || '<p>也可以使用电脑上已有的模型。</p>'}</section>${progress ? `<div class="progress"><div><b>${progress.kind === 'model' ? `正在从 ${escapeHtml(progress.source ?? '模型源')} 下载 Qwen2.5 1.5B 模型` : '正在下载本地推理运行时'}</b><span>${percent ? `${percent}% · ${bytes(progress.completed)} / ${bytes(progress.total)}` : bytes(progress.completed)}</span></div><i><span style="width:${percent}%"></span></i></div>` : ''}</section>`;
 }
 
 function workspaceExtras() {
@@ -539,10 +574,11 @@ function workspaceExtras() {
   return `<section class="workspace-extras workspace-extras-grid">${recovery}${privacy}<form id="runtime-settings" class="runtime-settings"><b>本地模型运行设置</b><label>模式 <select id="runtime-mode"><option value="auto" ${runtimeSettings.executionMode === 'auto' ? 'selected' : ''}>自动</option><option value="cpu" ${runtimeSettings.executionMode === 'cpu' ? 'selected' : ''}>CPU</option><option value="gpu" ${runtimeSettings.executionMode === 'gpu' ? 'selected' : ''}>GPU</option></select></label><label>线程 <input id="runtime-threads" type="number" min="1" max="64" value="${runtimeSettings.threads}"></label><label>上下文 <input id="runtime-context" type="number" min="512" max="32768" value="${runtimeSettings.contextSize}"></label><button class="quiet" type="submit">保存运行设置</button></form><button class="quiet environment-acceptance" id="run-environment-acceptance">运行环境验收</button>${acceptance}<label class="agent-preference"><input id="auto-apply-low-risk" type="checkbox" ${agentPreferences.autoApplyLowRisk ? 'checked' : ''}> 自动执行低风险工作区步骤（不覆盖、不删除、不联网、不发布）</label>${watching}${indexing}${queue}</section>`;
 }
 
+let settingsTab = 'general';
 function settingsPage() {
   const source = ({ portable: '程序旁数据目录', fresh_database: '新的程序旁资料库' } as const)[dataDirectoryStatus?.source ?? 'portable'];
   const dataPath = dataDirectoryStatus?.path ?? '正在读取…';
-  return `<section class="single-panel panel"><header><div><small>PREFERENCES</small><h2>设置</h2></div><span class="local-chip">${icons.check} 保存在本机</span></header><div class="settings-page"><section class="settings-section"><div><b>界面文字大小</b><span>调整资料终端的阅读密度；设置仅保存在当前 Windows 用户的本机浏览器存储中。</span></div><div class="font-scale-control"><input id="font-scale" type="range" min="90" max="125" step="5" value="${fontScale}" aria-label="界面文字大小"><output id="font-scale-value">${fontScale}%</output></div></section><section class="settings-section data-directory-setting"><div><b>应用数据目录</b><span><strong>${source}</strong><code>${escapeHtml(displayPath(dataPath))}</code><span>数据固定在 exe 同级目录。若要更换保存位置，请先关闭应用，再将整个 exe 与同级资料目录一起移动到目标文件夹。</span></span></div></section><section class="settings-section settings-note"><div><b>隐私与数据位置</b><span>文件上传副本保存在资料终端的本地应用数据目录；文件夹接入保持原位置引用。云端权限仅决定 Agent 可否按规则发送经过筛选的资料。</span></div></section><section class="settings-section cloud-provider-settings"><div><b>云端 AI</b><span>供应商、模型、自动协作与外发前确认均在此设置。AI 助手页面只保留任务、对话与执行进度。</span></div>${cloudProviderSettings()}</section></div></section>`;
+  return `<section class="preferences"><div class="preferences-tabs">${[['general','通用'],['local','本地 AI'],['cloud','云端 AI']].map(([key,label])=>`<button data-pref="${key}" aria-pressed="${settingsTab===key}">${label}</button>`).join('')}</div><div class="settings-page" data-section="${settingsTab}">${modelPanel()}<section class="settings-section"><div><b>界面文字大小</b><span>调整阅读大小，自动保存在本机。</span></div><div class="font-scale-control"><input id="font-scale" type="range" min="90" max="125" step="5" value="${fontScale}" aria-label="界面文字大小"><output id="font-scale-value">${fontScale}%</output></div></section><section class="settings-section data-directory-setting"><div><b>应用数据目录</b><span><strong>${source}</strong><code>${escapeHtml(displayPath(dataPath))}</code><span>数据固定在 exe 同级目录。若要更换保存位置，请先关闭应用，再将整个 exe 与同级资料目录一起移动到目标文件夹。</span></span></div></section><section class="settings-section settings-note"><div><b>隐私与数据位置</b><span>文件上传副本保存在资料终端的本地应用数据目录；文件夹接入保持原位置引用。云端权限仅决定 Agent 可否按规则发送经过筛选的资料。</span></div></section><section class="settings-section cloud-provider-settings"><div><b>云端 AI</b><span>供应商、模型、自动协作与外发前确认均在此设置。AI 助手页面只保留任务、对话与执行进度。</span></div>${cloudProviderSettings()}</section></div></section>`;
 }
 
 function aboutPage() {
@@ -581,21 +617,21 @@ function render() {
     assistant: { title: 'AI 协作台', subtitle: '本地生成、云端协作与受控写入', content: assistantPanel() },
     tasks: { title: '后台任务', subtitle: '索引、媒体与下载进度', content: activeView === 'tasks' ? tasksPage() : '' },
     diagnostics: { title: '索引诊断', subtitle: '查看正文、OCR、向量与缩略图的本机处理状态', content: diagnosticsPage() },
-    settings: { title: '设置', subtitle: '界面与数据位置', content: settingsPage() },
+    settings: { title: '设置', subtitle: '界面、数据与模型', content: settingsPage() },
     about: { title: '关于', subtitle: '版本、更新与应用信息', content: aboutPage() },
   };
   const page = pages[activeView];
-  const menu = contextTarget ? `<div class="context-menu" style="left:${contextPosition.x}px;top:${contextPosition.y}px" role="menu"><b>${escapeHtml(contextTarget.name)}</b><button data-metadata-action="note">编辑备注</button><button data-metadata-action="tags">编辑标签</button><button data-metadata-action="local_only">云端：禁止上传</button><button data-metadata-action="cloud_allowed">云端：允许上传</button><button data-metadata-action="ask_each_time">云端：每次询问</button></div>` : '';
+  const menu = contextTarget ? `<div class="context-menu" style="left:${contextPosition.x}px;top:${contextPosition.y}px" role="menu"><b>${escapeHtml(contextTarget.name)}</b><button data-metadata-action="note">编辑备注</button><button data-metadata-action="tags">编辑标签</button><button data-metadata-action="local_only">云端：禁止上传</button><button data-metadata-action="cloud_allowed">云端：允许上传</button><button data-metadata-action="ask_each_time">云端：每次询问</button>${contextTarget.targetType==='folder'?`<button class="remove-folder-reference danger" data-folder-id="${escapeHtml(contextTarget.targetId)}">移除引用</button>`:''}</div>` : '';
   const editor = metadataEditor && metadataEditorAction ? `<div class="metadata-editor-backdrop"><form class="metadata-editor" id="metadata-editor-form"><header><b>${metadataEditorAction === 'note' ? '编辑备注' : '编辑标签'}</b><button type="button" class="quiet" id="cancel-metadata-editor">取消</button></header><p>${escapeHtml(metadataEditor.name)}</p><label>${metadataEditorAction === 'note' ? '备注' : '标签（用逗号分隔）'}<input id="metadata-editor-value" autofocus maxlength="600" value="${escapeHtml(metadataEditorAction === 'note' ? metadataEditor.note : metadataEditor.tags.join(', '))}"></label><div><button type="submit" class="primary">保存</button></div></form></div>` : '';
   app.style.setProperty('--user-font-scale', `${fontScale / 100}`);
-  const inspectorOpen = Boolean(activeFolder || preview);
+  const inspectorOpen = Boolean((activeView === 'assistant' && activeFolder) || preview);
   app.classList.toggle('inspector-open', inspectorOpen);
   app.classList.toggle('assistant-workbench', activeView === 'assistant');
   const expanded = [...app.querySelectorAll<HTMLDetailsElement>('details[open]')]
-    .filter(item => item.matches('.advanced-search, .destination, .assistant-details > details'))
+    .filter(item => item.matches('.filter-options, .advanced-search, .destination, .assistant-details > details'))
     .map(item => item.className || 'privacy-tools');
-  app.innerHTML = `<aside class="sidebar"><div class="brand">${folderArt}<span>资料终端</span></div><nav><button class="nav ${activeView === 'workspace' ? 'active' : ''}" data-testid="nav-workspace" data-view="workspace">${icons.folder}<span>资料空间</span></button><button class="nav ${activeView === 'search' ? 'active' : ''}" data-testid="nav-search" data-view="search">${icons.search}<span>本地搜索</span></button><button class="nav ${activeView === 'assistant' ? 'active' : ''}" data-testid="nav-assistant" data-view="assistant">${icons.spark}<span>AI 协作台</span></button><button class="nav ${activeView === 'diagnostics' ? 'active' : ''}" data-testid="nav-diagnostics" data-view="diagnostics">${icons.file}<span>索引诊断</span></button></nav>${activeView === 'assistant' ? historyRail() : ''}<div class="sidebar-bottom"><button class="nav ${activeView === 'settings' ? 'active' : ''}" data-testid="nav-settings" data-view="settings">${icons.settings}<span>设置</span></button><button class="nav ${activeView === 'about' ? 'active' : ''}" data-testid="nav-about" data-view="about">${icons.info}<span>关于</span></button><div class="sidebar-foot"><span class="online-dot"></span><span>本地资料库</span></div></div></aside><main><header class="topbar"><div><strong>${page.title}</strong><span>${page.subtitle}</span></div><button id="quick-open" aria-keyshortcuts="Control+k">${icons.search}快速打开 <kbd>Ctrl K</kbd></button><button class="import" id="import-folder">${icons.folder} 接入文件夹</button></header><section class="canvas">${page.content}${error ? `<div class="error">${escapeHtml(error)}</div>` : ''}</section></main>${rightInspector()}${menu}${editor}`;
-  for (const item of app.querySelectorAll<HTMLDetailsElement>('.advanced-search, .destination, .assistant-details > details')) {
+  app.innerHTML = `<aside class="sidebar"><div class="brand">${folderArt}<span>资料终端</span></div><nav><button class="nav ${activeView === 'workspace' ? 'active' : ''}" data-testid="nav-workspace" data-view="workspace">${icons.folder}<span>资料空间</span></button><button class="nav ${activeView === 'search' ? 'active' : ''}" data-testid="nav-search" data-view="search">${icons.search}<span>本地搜索</span></button><button class="nav ${activeView === 'assistant' ? 'active' : ''}" data-testid="nav-assistant" data-view="assistant">${icons.spark}<span>AI 协作台</span></button><button class="nav ${activeView === 'tasks' ? 'active' : ''}" data-testid="nav-tasks" data-view="tasks">${glyph('M9 6h11M9 12h11M9 18h11M3 6l1 1 2-2M3 12l1 1 2-2M3 18l1 1 2-2')}<span>后台任务</span></button><button class="nav ${activeView === 'diagnostics' ? 'active' : ''}" data-testid="nav-diagnostics" data-view="diagnostics">${icons.file}<span>索引诊断</span></button></nav>${activeView === 'assistant' ? historyRail() : ''}<div class="sidebar-bottom"><button class="nav ${activeView === 'settings' ? 'active' : ''}" data-testid="nav-settings" data-view="settings">${icons.settings}<span>设置</span></button><button class="nav ${activeView === 'about' ? 'active' : ''}" data-testid="nav-about" data-view="about">${icons.info}<span>关于</span></button><div class="sidebar-foot"><span class="online-dot"></span><span>本地资料库</span></div></div></aside><main><header class="topbar"><div><strong>${page.title}</strong><span>${page.subtitle}</span></div><button id="quick-open" aria-keyshortcuts="Control+k">${icons.search}快速打开 <kbd>Ctrl K</kbd></button>${activeView==='workspace'||activeView==='assistant'?`<button class="import" id="import-folder">${icons.folder} 接入文件夹</button>`:''}</header><section class="canvas">${page.content}${error ? `<div class="error">${escapeHtml(error)}</div>` : ''}</section></main>${rightInspector()}${menu}${editor}`;
+  for (const item of app.querySelectorAll<HTMLDetailsElement>('.filter-options, .advanced-search, .destination, .assistant-details > details')) {
     if (expanded.includes(item.className || 'privacy-tools')) item.open = true;
   }
   restoreCloudDraftToDom();
@@ -664,27 +700,77 @@ async function startFreshDatabase() {
   } catch (reason) { error = String(reason); } finally { isWorking = false; render(); }
 }
 async function loadFolderRefs() { folderRefs = await invoke<FolderRef[]>('list_folder_refs'); }
-async function openFolder(folderId: string, path?: string) { const folder = folderRefs.find(item => item.id === folderId); if (!folder) return; activeFolder = folder; browserPath = path ?? folder.path; folderEntries = await invoke<FolderEntry[]>('list_folder_children', { folderId, path: browserPath }); render(); }
-async function navigateFolder(path: string) { if (!activeFolder) return; browserHistory.push(browserPath ?? activeFolder.path); await openFolder(activeFolder.id, path); }
+function changePage(view: View) {
+  navigationId++; previewId++; preview = null; activeView = view;
+  activeFolder = null; browserHistory = []; folderEntries = []; browserPath = null;
+  window.scrollTo(0,0);
+}
+async function openFolder(folderId:string) {
+  const folder = folderRefs.find(item=>item.id===folderId);
+  if (folder) await visit([{id:folderId,name:folder.name,path:folder.path}]);
+}
+async function visit(next:LocationStep[], direction:'new'|'back'|'forward'|'refresh'='new') {
+  const request = ++navigationId;
+  const target = next[next.length-1];
+  try {
+    const items = target ? await invoke<FolderEntry[]>('list_folder_children',{folderId:target.id,path:target.path}) : [];
+    if (request !== navigationId) return;
+    if (direction !== 'refresh') {
+      if (direction === 'back') { past.pop(); future.push(route); }
+      else { past.push(route); if (direction === 'forward') future.pop(); else future=[]; }
+      libraryQuery = '';
+    }
+    route = next; children = items; previewId++; preview = null; error = ''; render();
+    document.querySelector<HTMLElement>('.drive-item')?.focus({preventScroll:true});
+  } catch(reason) {
+    if(request===navigationId) { error = `无法打开文件夹：${String(reason)}`; render(); }
+  }
+}
+function wireDrive() {
+  const on = (selector:string,run:()=>void) => document.querySelector(selector)?.addEventListener('click',run);
+  on('#go-back',()=>visit(past[past.length-1],'back'));
+  on('#go-forward',()=>visit(future[future.length-1],'forward'));
+  on('#go-up',()=>visit(route.slice(0,-1)));
+  on('#refresh',()=>route.length?visit(route,'refresh'):refreshStatus().catch(showTaskError));
+  on('#drive-reveal',()=>invoke('reveal_in_explorer',{path:route[route.length-1].path}).catch(showTaskError));
+  document.querySelectorAll<HTMLElement>('[data-depth]').forEach(button=>button.onclick=()=>{
+    const depth = Number(button.dataset.depth);
+    if(depth!==route.length) void visit(route.slice(0,depth));
+  });
+  document.querySelectorAll<HTMLElement>('.drive-folder').forEach(button=>button.onclick=()=>visit([...route,{id:route[0].id,name:button.dataset.name!,path:button.dataset.path!}]));
+  document.querySelectorAll<HTMLElement>('[data-sort]').forEach(button=>button.onclick=()=>{
+    ascending = sortBy!==button.dataset.sort || !ascending;
+    sortBy = button.dataset.sort as typeof sortBy; render();
+  });
+  document.querySelectorAll<HTMLElement>('.drive-row .more').forEach(button=>button.onclick=event=>{
+    event.stopPropagation(); const box = button.getBoundingClientRect();
+    button.parentElement!.querySelector('.metadata-target')!.dispatchEvent(new MouseEvent('contextmenu',{clientX:box.left,clientY:box.bottom}));
+    document.querySelector<HTMLElement>('.context-menu button')?.focus();
+  });
+  const crumbs = document.querySelector('.crumbs');
+  if (crumbs) crumbs.scrollLeft = crumbs.scrollWidth;
+}
 async function browserBack() {
   if (!activeFolder || !browserHistory.length) return;
-  const previous = browserHistory.pop();
+  const previous = browserHistory[browserHistory.length-1];
   if (aiOutputTarget && activeFolder.id === aiOutputTarget.workspaceId) {
-    browserPath = previous ?? aiOutputTarget.path;
-    folderEntries = await invoke<FolderEntry[]>('list_ai_workspace_children', { input: { workspaceId: aiOutputTarget.workspaceId, path: browserPath } });
+    const request = ++navigationId;
+    const items = await invoke<FolderEntry[]>('list_ai_workspace_children', { input: { workspaceId: aiOutputTarget.workspaceId, path: previous } });
+    if (request!==navigationId) return;
+    browserPath=previous; browserHistory.pop(); folderEntries=items; previewId++; preview=null;
     render();
     return;
   }
-  await openFolder(activeFolder.id, previous);
+
 }
 
 function rightInspector() {
-  const hasFolder = Boolean(activeFolder);
+  const hasFolder = activeView === 'assistant' && Boolean(activeFolder);
   const inspectorTitle = preview ? preview.name : activeFolder?.name ?? '文件与预览';
   const inspectorSubtitle = preview ? preview.displayPath : activeFolder ? displayPath(browserPath ?? activeFolder.displayPath) : '从资料空间、搜索结果或 AI 输出中选择一个文件夹或文件';
-  const folderContent = !hasFolder ? `<section class="inspector-empty"><span>${icons.folder}</span><b>在此查看文件</b><p>打开资料夹后，目录树会固定显示在右侧；选择文件即可在此预览。</p></section>` : `<section class="inspector-browser"><header><div><small>FILES</small><b>${escapeHtml(activeFolder!.name)}</b></div><div><button class="quiet" id="browser-back" ${browserHistory.length ? '' : 'disabled'}>返回</button><button class="quiet" id="browser-reveal">打开</button></div></header><div class="inspector-path" title="${escapeHtml(displayPath(browserPath ?? activeFolder!.displayPath))}">${escapeHtml(displayPath(browserPath ?? activeFolder!.displayPath))}</div><div class="browser-items">${folderEntries.length ? folderEntries.map(entry => `<button class="browser-entry ${entry.itemType === 'folder' ? 'browser-folder' : 'preview-file'} metadata-target" data-target-type="item" data-target-id="${escapeHtml(entry.id)}" data-note="${escapeHtml(entry.note)}" data-tags="${escapeHtml(JSON.stringify(entry.tags))}" data-cloud-policy="${entry.cloudPolicy}" data-name="${escapeHtml(entry.name)}" data-path="${escapeHtml(entry.path)}"><span>${entry.itemType === 'folder' ? icons.folder : icons.file}</span><div><b>${escapeHtml(entry.name)}</b><small>${entry.itemType === 'folder' ? '文件夹' : escapeHtml(entry.displayPath)}</small>${metadataLine(entry.tags, entry.cloudPolicy)}</div></button>`).join('') : '<p>此文件夹为空。</p>'}</div></section>`;
-  const previewContent = preview ? `<section class="inspector-preview"><header><div><small>PREVIEW</small><b>${escapeHtml(preview.name)}</b></div><div><button class="quiet" id="reveal-file">打开</button><button class="quiet" id="close-preview">关闭预览</button></div></header><div class="preview-body">${preview.kind === 'image' ? `<img src="data:${preview.mimeType};base64,${preview.content}" alt="${escapeHtml(preview.name)}">` : preview.kind === 'pdf' ? `<iframe title="${escapeHtml(preview.name)}" src="data:application/pdf;base64,${preview.content}"></iframe>` : preview.kind === 'text' ? `<pre>${escapeHtml(preview.content)}</pre>` : `<p>${escapeHtml(preview.message)}</p>`}</div></section>` : '';
-  return `<aside class="right-inspector ${hasFolder || preview ? 'is-open' : ''}" aria-label="文件浏览与预览"><header class="inspector-heading"><div><small>CONTEXT</small><h2>${escapeHtml(inspectorTitle)}</h2><span>${escapeHtml(inspectorSubtitle)}</span></div><button class="quiet" id="close-inspector" ${hasFolder || preview ? '' : 'disabled'}>关闭</button></header>${folderContent}${previewContent}</aside>`;
+  const folderContent = preview && !hasFolder ? '' : !hasFolder ? `<section class="inspector-empty"><span>${icons.folder}</span><b>在此查看文件</b><p>选择文件即可预览，按 Esc 关闭。</p></section>` : `<section class="inspector-browser"><header><div><small>FILES</small><b>${escapeHtml(activeFolder!.name)}</b></div><div><button class="quiet" id="browser-back" ${browserHistory.length ? '' : 'disabled'}>返回</button><button class="quiet" id="browser-reveal">打开</button></div></header><div class="inspector-path" title="${escapeHtml(displayPath(browserPath ?? activeFolder!.displayPath))}">${escapeHtml(displayPath(browserPath ?? activeFolder!.displayPath))}</div><div class="browser-items">${folderEntries.length ? folderEntries.map(entry => `<button class="browser-entry ${entry.itemType === 'folder' ? 'browser-folder' : 'preview-file'} metadata-target" data-target-type="item" data-target-id="${escapeHtml(entry.id)}" data-note="${escapeHtml(entry.note)}" data-tags="${escapeHtml(JSON.stringify(entry.tags))}" data-cloud-policy="${entry.cloudPolicy}" data-name="${escapeHtml(entry.name)}" data-path="${escapeHtml(entry.path)}"><span>${entry.itemType === 'folder' ? icons.folder : icons.file}</span><div><b>${escapeHtml(entry.name)}</b><small>${entry.itemType === 'folder' ? '文件夹' : escapeHtml(entry.displayPath)}</small>${metadataLine(entry.tags, entry.cloudPolicy)}</div></button>`).join('') : '<p>此文件夹为空。</p>'}</div></section>`;
+  const previewContent = preview ? `<section class="inspector-preview"><header><div><b title="${escapeHtml(preview.displayPath)}">${escapeHtml(preview.name)}</b></div><div><button class="quiet" id="reveal-file">定位文件</button><button class="quiet" id="close-preview" title="关闭预览 (Esc)">关闭</button></div></header><div class="preview-body">${preview.kind === 'image' ? `<img src="data:${preview.mimeType};base64,${preview.content}" alt="${escapeHtml(preview.name)}">` : preview.kind === 'pdf' ? `<iframe title="${escapeHtml(preview.name)}" src="data:application/pdf;base64,${preview.content}"></iframe>` : preview.kind === 'text' ? `<pre>${escapeHtml(preview.content)}</pre>` : `<p>${escapeHtml(preview.message)}</p>`}</div></section>` : '';
+  return `<aside class="right-inspector ${hasFolder || preview ? 'is-open' : ''}" aria-label="文件浏览与预览"><header class="inspector-heading" ${preview && !hasFolder?'hidden':''}><div><small>CONTEXT</small><h2>${escapeHtml(inspectorTitle)}</h2><span>${escapeHtml(inspectorSubtitle)}</span></div><button class="quiet" id="close-inspector" ${hasFolder || preview ? '' : 'disabled'}>关闭</button></header>${folderContent}${previewContent}</aside>`;
 }
 
 function assistantModelChoice() {
@@ -715,25 +801,29 @@ async function revealAiOutputFolder() {
   try { await invoke('reveal_in_explorer', { path: aiOutputTarget.path }); }
   catch (reason) { error = `无法打开 AI 输出文件夹：${String(reason)}`; render(); }
 }
+function notifyImport(message:string) {
+  document.getElementById('import-status')?.remove();
+  const notice = document.createElement('div');
+  notice.id='import-status'; notice.setAttribute('role','status'); notice.textContent=message;
+  document.body.append(notice);
+  window.setTimeout(()=>notice.remove(),4000);
+}
 async function importFolderPath(path: string) {
   isWorking = true; error = ''; render();
-  try { const indexed = await invoke<number>('import_folder', { input: { path, note: '', tags: [] } }); await loadFolderRefs(); window.alert(`已在原位置接入文件夹，并建立 ${indexed} 项本地索引。`); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); }
+  try { const indexed = await invoke<number>('import_folder', { input: { path, note: '', tags: [] } }); await loadFolderRefs(); notifyImport(`已接入文件夹 · ${indexed} 项索引`); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); }
 }
 async function selectFolder() {
   const selected = await open({ directory: true, multiple: false, title: '选择要接入的文件夹' });
   if (!selected || Array.isArray(selected)) return;
-  const note = window.prompt('为这个文件夹添加备注（可留空）：') ?? '';
-  const tagText = window.prompt('添加标签，用逗号分隔（可留空）：') ?? '';
-  isWorking = true; error = ''; render();
-  try { const indexed = await invoke<number>('import_folder', { input: { path: selected, note, tags: tagText.split(',').map(tag => tag.trim()).filter(Boolean) } }); await loadFolderRefs(); window.alert(`已在原位置接入文件夹，并建立 ${indexed} 项本地索引。`); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); }
+  await importFolderPath(selected);
 }
 async function importFilesToLibrary(paths: string[]) {
   if (!paths.length) return;
   isWorking = true; error = ''; render();
-  try { const copied = await invoke<number>('import_files_to_library', { input: { paths } }); await loadFolderRefs(); window.alert(`已复制 ${copied} 个文件到资料终端的本地上传区，原文件未被移动或删除。`); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); }
+  try { const copied = await invoke<number>('import_files_to_library', { input: { paths } }); await loadFolderRefs(); notifyImport(`已保存 ${copied} 个本机副本，原文件不变`); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); }
 }
 async function chooseFilesForImport() {
-  const selected = await open({ directory: false, multiple: true, title: '选择要上传到资料终端的文件' });
+  const selected = await open({ directory: false, multiple: true, title: '选择要复制到本机资料库的文件' });
   if (!selected) return;
   await importFilesToLibrary(Array.isArray(selected) ? selected : [selected]);
 }
@@ -764,7 +854,7 @@ async function editMetadata(action: string) {
 function updateMetadataOptimistically(target: MetadataTarget, patch: Pick<MetadataTarget, 'note' | 'tags'>) {
   const apply = <T extends { id: string; note: string; tags: string[] }>(items: T[]) => items.map(item => item.id === target.targetId ? { ...item, ...patch } : item);
   if (target.targetType === 'folder') folderRefs = apply(folderRefs);
-  else { results = apply(results); agentResults = apply(agentResults); folderEntries = apply(folderEntries); }
+  else { results = apply(results); agentResults = apply(agentResults); folderEntries = apply(folderEntries); children = apply(children); }
 }
 
 async function saveMetadataEditor(event: SubmitEvent) {
@@ -784,13 +874,13 @@ function applyMetadataPolicyOptimistically(target: MetadataTarget, policy: Cloud
   const previousPolicy = target.cloudPolicy;
   const apply = <T extends { id: string; cloudPolicy: CloudPolicy }>(items: T[]) => items.map(item => item.id === target.targetId ? { ...item, cloudPolicy: policy } : item);
   if (target.targetType === 'folder') folderRefs = apply(folderRefs);
-  else { results = apply(results); agentResults = apply(agentResults); folderEntries = apply(folderEntries); }
+  else { results = apply(results); agentResults = apply(agentResults); folderEntries = apply(folderEntries); children = apply(children); }
   if (activeFolder?.id === target.targetId && target.targetType === 'folder') activeFolder = { ...activeFolder, cloudPolicy: policy };
   render();
   invoke('update_metadata', { input: { targetType: target.targetType, targetId: target.targetId, cloudPolicy: policy } }).catch(reason => {
     const revert = <T extends { id: string; cloudPolicy: CloudPolicy }>(items: T[]) => items.map(item => item.id === target.targetId ? { ...item, cloudPolicy: previousPolicy } : item);
     if (target.targetType === 'folder') folderRefs = revert(folderRefs);
-    else { results = revert(results); agentResults = revert(agentResults); folderEntries = revert(folderEntries); }
+    else { results = revert(results); agentResults = revert(agentResults); folderEntries = revert(folderEntries); children = revert(children); }
     if (activeFolder?.id === target.targetId && target.targetType === 'folder') activeFolder = { ...activeFolder, cloudPolicy: previousPolicy };
     error = `云端权限未保存：${String(reason)}`;
     render();
@@ -836,7 +926,7 @@ function scheduleEmbeddingUpdate() {
     buildEmbeddingIndex().catch(reason => { error = `自动更新向量索引失败：${String(reason)}`; render(); });
   }, 1_200);
 }
-async function removeFolderReference(folderId: string) { if (!window.confirm('仅移除软件内索引、备注和标签；不会删除原文件夹或其中任何文件。')) return; isWorking = true; error = ''; render(); try { await invoke('remove_folder_reference', { input: { folderId } }); if (activeFolder?.id === folderId) activeFolder = null; await loadFolderRefs(); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
+async function removeFolderReference(folderId: string) { if (!window.confirm('仅移除软件内索引、备注和标签；不会删除原文件夹或其中任何文件。')) return; isWorking = true; error = ''; render(); try { await invoke('remove_folder_reference', { input: { folderId } }); if (activeFolder?.id === folderId) activeFolder = null; past = past.filter(r=>r[0]?.id!==folderId); future = future.filter(r=>r[0]?.id!==folderId); await loadFolderRefs(); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
 function clearSearchResults() {
   results = [];
   searchTotal = 0;
@@ -1056,7 +1146,16 @@ async function restoreEncryptedBackup() { const selected = await open({ multiple
 async function scanSensitiveIndex() { isWorking = true; error = ''; render(); try { sensitiveFindings = await invoke<SensitiveFinding[]>('scan_sensitive_index'); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
 async function loadMetadataAudit() { isWorking = true; error = ''; render(); try { auditEntries = await invoke<MetadataAuditEntry[]>('list_metadata_audit', { input: { limit: 100 } }); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
 async function clearLocalData(scope: string) { if (!window.confirm('此操作只清理选定的本地记录，不能撤销。确定继续吗？')) return; isWorking = true; error = ''; render(); try { await invoke('clear_local_data', { input: { scope } }); await refreshStatus(); governanceExport = null; if (scope === 'conversations') { drafts.clear(); resetTask(); switchThread(null); taskCards=[]; aiOutputTarget=null; historyQuery=''; } } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
-async function loadPreview(path: string) { if (!path) return; isWorking = true; error = ''; render(); try { preview = await invoke<FilePreview>('preview_file', { path }); } catch (reason) { error = `无法预览文件：${String(reason)}`; } finally { isWorking = false; render(); } }
+async function loadPreview(path:string) {
+  if (!path) return;
+  const request = ++previewId;
+  try {
+    const result = await invoke<FilePreview>('preview_file',{path});
+    if(request!==previewId) return;
+    preview = result; error = ''; render();
+    document.querySelector<HTMLElement>('#close-preview')?.focus({preventScroll:true});
+  } catch(reason) { if(request===previewId) { error = `无法预览文件：${String(reason)}`; render(); } }
+}
 async function convertOfficePreview() { if (!preview) return; isWorking = true; error = ''; render(); try { preview = await invoke<FilePreview>('convert_office_preview', { path: preview.path }); } catch (reason) { error = `无法生成高保真预览：${String(reason)}`; } finally { isWorking = false; render(); } }
 async function revealPreview() { if (!preview) return; try { await invoke('reveal_in_explorer', { path: preview.path }); } catch (reason) { error = `无法打开资源管理器：${String(reason)}`; render(); } }
 async function checkForUpdate(showResult = false) {
@@ -1142,15 +1241,15 @@ function bindFilters() {
     const query = (library ?? history)?.value.trim().toLowerCase() ?? '';
     if (library) {
       libraryQuery = library.value;
-      const ids = new Set(folderRefs.filter(folder => [folder.name, folder.displayPath, folder.note, ...folder.tags]
-        .some(value => value.toLowerCase().includes(query))).map(folder => folder.id));
-      document.querySelectorAll<HTMLElement>('.folder-reference-row').forEach(row => {
-        row.hidden = !ids.has(row.querySelector<HTMLElement>('.folder-ref')!.dataset.folderId!);
+      let count = 0;
+      document.querySelectorAll<HTMLElement>('.drive-row').forEach(row => {
+        const el = row.querySelector<HTMLElement>('.drive-item')!;
+        row.hidden = ![el.dataset.name,el.title,el.dataset.note,el.dataset.tags].some(text => text?.toLowerCase().includes(query));
+        if (!row.hidden) count++;
       });
-      document.querySelectorAll<HTMLElement>('[data-refresh-folder-id]').forEach(button => {
-        button.hidden = !ids.has(button.dataset.refreshFolderId!);
-      });
-      document.querySelector<HTMLElement>('#library-empty')!.hidden = ids.size > 0;
+      const empty = document.getElementById('library-empty');
+      if (empty) empty.hidden = count > 0;
+      document.getElementById('drive-count')!.textContent = `${count} 项`;
     }
     if (history) {
       historyQuery = history.value;
@@ -1182,13 +1281,13 @@ function openLauncher() {
   type Entry = { name:string; detail:string; run:()=>void };
   const views: [View,string][] = [['workspace','资料空间'],['search','本地搜索'],['assistant','AI 协作台'],['tasks','后台任务'],['diagnostics','索引诊断'],['settings','设置'],['about','关于']];
   const entries: Entry[] = views.map(([view,name])=>({name, detail:'页面', run:()=>{
-    activeView = view; render();
+    changePage(view); render();
     if (view === 'search') document.querySelector<HTMLInputElement>('#search-question')?.focus();
     if (view === 'tasks') refreshBackgroundTasks().catch(showTaskError);
     if (view === 'diagnostics') refreshDiagnostics().catch(showTaskError);
   }}));
   for (const folder of folderRefs) entries.push({name:folder.name,detail:folder.displayPath,run:()=>{
-    activeView='workspace'; browserHistory=[]; preview=null;
+    changePage('workspace'); render();
     openFolder(folder.id).catch(showTaskError);
   }});
   let index = 0;
@@ -1231,12 +1330,30 @@ function openLauncher() {
     if (!dialog.open) return;
     for (const card of cards ?? []) entries.push({name:card.question,detail:taskLabels[card.status] ?? card.status,run:()=>{
       if (isWorking) return;
-      activeView='assistant'; taskMode=true; historyQuery=''; pendingOnly=false; void showTask(card.id);
+      changePage('assistant'); taskMode=true; historyQuery=''; pendingOnly=false; void showTask(card.id);
     }});
     draw(true);
   }).catch(()=>{ dialog.querySelector('footer')!.textContent='暂时无法读取最近任务，仍可打开页面和文件夹'; });
 }
 document.addEventListener('keydown', event => {
+  if (event.isComposing || metadataEditor || document.querySelector('dialog[open]')) return;
+  if (event.key==='Escape') {
+    if (contextTarget) { contextTarget=null; render(); return; }
+    if (preview) { document.getElementById('close-preview')?.click(); return; }
+    if (activeFolder) { document.getElementById('close-inspector')?.click(); return; }
+  }
+  if (activeView==='workspace') {
+    const field = document.querySelector<HTMLInputElement>('#library-filter');
+    if (event.ctrlKey && event.key.toLowerCase()==='f') { event.preventDefault(); field?.select(); return; }
+    const keys:Record<string,string> = {ArrowLeft:'go-back',ArrowRight:'go-forward',ArrowUp:'go-up'};
+    const action = event.key==='F5'?'refresh':event.altKey?keys[event.key]:null;
+    if (action) { event.preventDefault(); document.getElementById(action)?.click(); return; }
+    const rows = [...document.querySelectorAll<HTMLElement>('.drive-row:not([hidden]) .drive-item')];
+    const current = rows.indexOf(document.activeElement as HTMLElement);
+    if ((current>=0 || document.activeElement===field) && ['ArrowDown','ArrowUp'].includes(event.key)) {
+      event.preventDefault(); rows[Math.max(0,current+(event.key==='ArrowDown'?1:-1))]?.focus(); return;
+    }
+  }
   if (event.ctrlKey && event.key.toLowerCase()==='k' && !event.isComposing) {
     event.preventDefault(); openLauncher();
   }
@@ -1244,13 +1361,17 @@ document.addEventListener('keydown', event => {
 function bind() {
   document.querySelector('#quick-open')?.addEventListener('click',openLauncher);
   bindFilters();
+  document.querySelectorAll<HTMLElement>('[data-pref]').forEach(button=>button.onclick=()=>{
+    settingsTab=button.dataset.pref!; render();
+    document.querySelector<HTMLElement>(`[data-pref="${settingsTab}"]`)?.focus();
+  });
   document.querySelectorAll<HTMLInputElement | HTMLSelectElement>('#search-form input, #search-form select').forEach(field => {
     if (field.id in searchDraft) field.value = searchDraft[field.id];
     field.addEventListener('input', () => { searchDraft[field.id] = field.value; });
   });
   document.querySelectorAll<HTMLElement>('.metadata-target').forEach(element => element.addEventListener('contextmenu', event => {
     const target = metadataTarget(element); if (!target) return;
-    event.preventDefault(); contextTarget = target; contextPosition = { x: event.clientX, y: event.clientY }; render();
+    event.preventDefault(); contextTarget = target; contextPosition = { x: Math.max(4,Math.min(innerWidth-238,event.clientX)), y: Math.max(4,Math.min(innerHeight-330,event.clientY)) }; render();
   }));
   document.querySelectorAll<HTMLButtonElement>('[data-metadata-action]').forEach(button => button.addEventListener('click', () => editMetadata(button.dataset.metadataAction ?? '').catch(reason => { error = String(reason); render(); })));
   document.querySelector<HTMLFormElement>('#metadata-editor-form')?.addEventListener('submit', saveMetadataEditor);
@@ -1259,22 +1380,27 @@ function bind() {
   document.querySelectorAll<HTMLElement>('.browser-folder').forEach(button => button.addEventListener('click', () => {
     const outputWorkspace = activeFolder && aiOutputTarget && activeFolder.id === aiOutputTarget.workspaceId ? aiOutputTarget : null;
     if (outputWorkspace && activeFolder) {
-      browserHistory.push(browserPath ?? activeFolder.path);
+      const request = ++navigationId;
       invoke<FolderEntry[]>('list_ai_workspace_children', { input: { workspaceId: outputWorkspace.workspaceId, path: button.dataset.path ?? outputWorkspace.path } })
-        .then(entries => { browserPath = button.dataset.path ?? outputWorkspace.path; folderEntries = entries; render(); })
+        .then(entries => { if (!activeFolder || request!==navigationId) return; browserHistory.push(browserPath ?? activeFolder.path); previewId++; preview=null; browserPath = button.dataset.path ?? outputWorkspace.path; folderEntries = entries; render(); })
         .catch(reason => { error = `无法读取 AI 输出文件夹：${String(reason)}`; render(); });
-    } else navigateFolder(button.dataset.path ?? '').catch(reason => { error = `无法读取文件夹：${String(reason)}`; render(); });
+    }
   }));
   document.querySelector('#browser-back')?.addEventListener('click', () => browserBack().catch(reason => { error = `无法返回上级：${String(reason)}`; render(); }));
   document.querySelector('#browser-reveal')?.addEventListener('click', revealFolder);
   document.querySelector('#close-browser')?.addEventListener('click', () => { activeFolder = null; browserPath = null; browserHistory = []; folderEntries = []; render(); });
-  document.querySelector('#close-inspector')?.addEventListener('click', () => { activeFolder = null; browserPath = null; browserHistory = []; folderEntries = []; preview = null; render(); });
+  document.querySelector('#close-inspector')?.addEventListener('click', () => { navigationId++; previewId++; activeFolder = null; browserPath = null; browserHistory = []; folderEntries = []; preview = null; render(); });
   document.querySelectorAll<HTMLElement>('.preview-file').forEach(button => button.addEventListener('click', () => loadPreview(button.dataset.path ?? '')));
-  document.querySelector('#close-preview')?.addEventListener('click', () => { preview = null; render(); });
+  document.querySelector('#close-preview')?.addEventListener('click', () => {
+    const path = preview?.path; previewId++; preview = null; render();
+    [...document.querySelectorAll<HTMLElement>('.preview-file')].find(el=>el.dataset.path===path)?.focus();
+  });
   document.querySelector('#reveal-file')?.addEventListener('click', revealPreview);
   document.querySelector('#high-fidelity-office-preview')?.addEventListener('click', convertOfficePreview);
-  document.querySelectorAll<HTMLElement>('[data-view]').forEach(button => button.addEventListener('click', () => { activeView = button.dataset.view as View; if (activeView === 'tasks') refreshBackgroundTasks().catch(showTaskError); else if (activeView === 'diagnostics') refreshDiagnostics().catch(reason => { diagnosticStatus = String(reason); render(); }); else render(); }));
-  document.querySelector('#import-folder')?.addEventListener('click', selectFolder); document.querySelector('#choose-folder')?.addEventListener('click', selectFolder); document.querySelector('#refresh')?.addEventListener('click', refreshStatus); document.querySelector('#download-runtime')?.addEventListener('click', () => provision('runtime')); document.querySelector('#download-model')?.addEventListener('click', () => provision('model'));
+  document.querySelectorAll<HTMLElement>('[data-view]').forEach(button => button.addEventListener('click', () => { if (button.dataset.view==='settings' && !button.closest('.sidebar')) settingsTab='cloud';
+    changePage(button.dataset.view as View); render();
+    if (activeView==='search') document.getElementById('search-question')?.focus(); if (activeView === 'tasks') refreshBackgroundTasks().catch(showTaskError); else if (activeView === 'diagnostics') refreshDiagnostics().catch(reason => { diagnosticStatus = String(reason); render(); }); }));
+  document.querySelector('#import-folder')?.addEventListener('click', selectFolder); document.querySelector('#choose-folder')?.addEventListener('click', selectFolder); wireDrive(); document.querySelector('#download-runtime')?.addEventListener('click', () => provision('runtime')); document.querySelector('#download-model')?.addEventListener('click', () => provision('model'));
   document.querySelectorAll<HTMLElement>('[data-import-files]').forEach(button => button.addEventListener('click', chooseFilesForImport));
   const uploadDrop = document.querySelector<HTMLElement>('#file-upload-drop');
   uploadDrop?.addEventListener('dragover', event => { event.preventDefault(); uploadDrop.classList.add('dragging'); });
