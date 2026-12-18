@@ -153,3 +153,20 @@
 #app .tiles .drive-row:focus-within .drive-item {background:transparent}
 @media(max-height:760px){#app .assistant-shell.fresh {padding-top:0;gap:10px 18px}#app .fresh .task-welcome svg {height:32px}#app .fresh .task-welcome h2 {font-size:25px}}
 @media(max-width:1080px){#app .fresh .prompt-list button {padding:12px;gap:8px}}
+
+/* A continuous task page: the document owns scrolling, including in comparison mode. */
+#app .canvas:has(> .crew) {padding:0;max-width:none}
+#app .canvas > :is(.crew,.tasks-page) {margin:0;width:100%;max-width:none;overflow:visible;border:0;border-radius:0;box-shadow:none}
+#app .canvas > .tasks-page {border-top:1px solid var(--line)}
+#app .crew-head,#app .queue-bar {padding-inline:24px}
+#app .crew-head {border:0;padding-bottom:4px}
+#app .crew .crew-list {max-height:none;overflow:visible;background:white;padding:12px}
+#app .crew :is(.crew-report,.peer-text,.peer pre),#app .tasks-page .task-list {max-height:none;overflow:visible;height:auto}
+#app .crew .peer {background:none;border-block:1px solid var(--line);border-radius:0;padding:12px 0}
+#app .crew .peer pre {padding:0;min-width:0}
+#app .crew .crew-plan {border-top:0}
+#app .crew .crew-report h4 {border:0;padding:0}
+#app .crew .peer-text {border:0;padding:0}
+#app .crew .peer-grid {margin-top:22px}
+#app .crew .peer-grid>div+div {border-left:1px solid var(--line);padding-left:20px}
+@media(max-width:1199px){#app .crew:not(.crew-wide) .peer-grid {grid-template-columns:1fr}#app .crew:not(.crew-wide) .peer-grid>div+div {border-left:0;border-top:1px solid var(--line);padding:18px 0 0}}

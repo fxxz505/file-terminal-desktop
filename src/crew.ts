@@ -86,13 +86,15 @@ export async function refreshCrew(render:()=>void,focus?:string){
  for(const id of edits.keys())if(!jobs.some(j=>j.id===id))edits.delete(id);
  if((changed||focus)&&document.querySelector('.crew')){
 
-   const scroll=['.canvas','.crew-list','.crew-report'].map(selector=>[selector,document.querySelector(selector)?.scrollTop] as const);
+   const scroll=window.scrollY;
    render();
-   if(!focus)for(const [selector,y] of scroll){const el=document.querySelector(selector);if(el&&y)el.scrollTop=y;}
+   if(!focus)window.scrollTo(0,scroll);
  }
 }
 export function bindCrew(render:()=>void,fail:(reason:unknown)=>void){
- document.querySelectorAll<HTMLButtonElement>('[data-job]').forEach(button=>button.onclick=()=>{selected=button.dataset.job!;render();});
+ document.querySelectorAll<HTMLButtonElement>('[data-job]').forEach(button=>button.onclick=()=>{selected=button.dataset.job!;render();
+   const detail=document.querySelector<HTMLElement>('.crew article');
+   if(detail&&detail.getBoundingClientRect().top<68)window.scrollTo(0,0);});
  const reset=document.querySelector<HTMLButtonElement>('[data-reset-crew]');
  if(reset)reset.onclick=()=>{query='';group='all';render();};
  const search=document.querySelector<HTMLInputElement>('#crew-search');
