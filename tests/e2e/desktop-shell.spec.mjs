@@ -400,3 +400,43 @@ for (const failed of [false,true]) test(`compare hybrid drafts without writing o
   await expect(page.locator('.candidate-files pre')).toHaveText(failed?'<h1>本机草案</h1>':'<h1>云端草案</h1>');
   expect(await page.evaluate(()=>window.calls.filter(x=>/apply_|run_cloud_collaboration|approve_agent_step/.test(x)))).toEqual(['run_cloud_collaboration']);
 });
+
+test('local crew submits only reviewed sources and survives navigation',async({page})=>{
+  await page.setViewportSize({width:980,height:680});
+  await page.evaluate(()=>{
+    const original=window.__TAURI_INTERNALS__.invoke;
+    const root={id:'root',name:'Docs',path:'D:/Docs',displayPath:'D:/Docs',itemCount:2,note:'',tags:[],cloudPolicy:'local_only'};
+    window.allowed=true;
+    window.__TAURI_INTERNALS__.invoke=async(command,args)=>{
+      if(command==='list_folder_refs')return [root];
+      if(command==='list_folder_children')return ['brief.md','private.txt'].map((name,i)=>({...root,id:name,itemType:'file',name,path:root.path+'/'+name,cloudPolicy:!i&&window.allowed?'cloud_allowed':'local_only'}));
+      if(command==='preview_file')return {kind:'text',content:'Ship Friday. Email lin@example.org'};
+      return original(command,args);
+    };
+  });
+  await page.locator('#refresh').click();
+  await page.locator('.folder-ref-button').click();
+  await expect(page.getByLabel('加入上下文包：private.txt')).toBeDisabled();
+  await page.getByLabel('加入上下文包：brief.md').check();
+
+  await page.evaluate(()=>{
+    const old=window.__TAURI_INTERNALS__.invoke;
+    const jobs=[];
+    window.__TAURI_INTERNALS__.invoke=async(c,a)=>{
+      if(c==='review_excerpts')return ['Ship Friday.'];
+      if(c==='enqueue_crew'){window.submitted=a;jobs.push({id:'a',goal:a.goal,phase:'writing',progress:'整理完成',updated:'12:00',report:''});return 'a';}
+      if(c==='list_crew')return jobs.map(j=>({...j}));
+      if(c==='control_crew'){jobs[0].phase=a.action==='stop'?'stopped':'ready';jobs[0].report='## 分析草稿\n[1] <script>bad()</script>';return;}
+      return old(c,a);
+    };
+  });
+  await page.locator('#pack-build').click();await page.locator('#pack-goal').fill('整理发布时间');
+  await page.locator('[data-handoff]').click();await page.locator('#start-crew').click();
+  await expect(page.locator('.crew-steps .now')).toHaveText('生成草稿');
+  expect(await page.evaluate(()=>window.submitted)).toMatchObject({goal:'整理发布时间',files:[{id:'brief.md',excerpt:'Ship Friday.'}]});
+  await page.locator('[data-control=stop]').click();await page.getByTestId('nav-assistant').click();
+  await page.getByTestId('nav-tasks').click();await page.locator('[data-control=retry]').click();
+  await expect(page.locator('.crew-report')).toContainText('<script>bad()</script>');
+  await expect(page.locator('.crew-report script')).toHaveCount(0);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(980);
+});

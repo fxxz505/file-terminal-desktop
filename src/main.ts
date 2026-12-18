@@ -1,3 +1,4 @@
+import { crewPanel, bindCrew, refreshCrew, watchCrew } from './crew';
 import { openPack, supported, type Source } from './pack';
 import './pack.css';
 import { invoke } from '@tauri-apps/api/core';
@@ -209,8 +210,8 @@ function tasksPage() {
   const queued = backgroundTasks.filter(task => task.status === 'queued').length;
   const attention = backgroundTasks.filter(task => ['failed', 'cancelled', 'paused'].includes(task.status)).length;
   const summary = `<div class="tasks-summary" aria-label="后台任务汇总"><span>运行中 ${running}</span><span>等待中 ${queued}</span><span class="summary-attention">需处理 ${attention}</span></div>`;
-  const empty = `<section class="task-empty" role="status"><span class="empty-state-icon">${icons.settings}</span><div><strong>当前没有后台任务</strong><p>索引、OCR、转写和模型下载开始后会显示在这里；支持暂停、取消或重试的操作也会一并提供。</p></div><div class="empty-actions"><button class="primary" type="button" data-view="workspace">前往资料空间</button><button class="quiet refresh-background-tasks" type="button">刷新状态</button></div></section>`;
-  return `<section class="single-panel panel tasks-page"><header><div class="page-header-copy"><small>BACKGROUND TASKS</small><h2>队列与下载状态</h2><span>仅展示真实持久化的索引、媒体和下载任务。</span></div><div class="page-header-actions"><button class="quiet" data-view="diagnostics">返回诊断</button><button class="quiet" id="refresh-background-tasks" type="button">刷新</button></div></header>${summary}<div class="task-list" data-testid="task-list">${rows || empty}</div></section>`;
+  const empty = `<section class="task-empty" role="status"><span class="empty-state-icon">${icons.settings}</span><div><strong>当前没有索引或下载任务</strong><p>索引、OCR、转写和模型下载开始后会显示在这里；支持暂停、取消或重试的操作也会一并提供。</p></div><div class="empty-actions"><button class="primary" type="button" data-view="workspace">前往资料空间</button><button class="quiet refresh-background-tasks" type="button">刷新状态</button></div></section>`;
+  return `${crewPanel()}<section class="single-panel panel tasks-page"><header><div class="page-header-copy"><small>BACKGROUND TASKS</small><h2>队列与下载状态</h2><span>仅展示真实持久化的索引、媒体和下载任务。</span></div><div class="page-header-actions"><button class="quiet" data-view="diagnostics">返回诊断</button><button class="quiet" id="refresh-background-tasks" type="button">刷新</button></div></header>${summary}<div class="task-list" data-testid="task-list">${rows || empty}</div></section>`;
 }
 
 function sourceCitations(citations: SourceCitation[]) {
@@ -521,7 +522,8 @@ function assistantPanel() {
           <button ${isWorking ? 'disabled' : ''} type="submit" title="发送 (Ctrl + Enter)" aria-label="${taskButtonLabel}">${icons.arrow}</button>
         </div>${taskStatus}
       </form>
-      ${fresh && !attached ? prompts : ''}
+      ${attached?`<div class="crew-launch"><div><b>本机后台协作</b><small>${status.modelInstalled&&status.runtimeInstalled?'并行整理摘录 → 撰写草稿 → 复核修订':'未配置模型 · 仅并行整理来源摘录'} · 不外发</small></div><button class="primary" id="start-crew" ${isWorking?'disabled':''}>后台协作</button></div>`:''}
+      ${fresh && !attached ? prompts+`<button class="quiet" data-view="tasks">查看后台协作与报告 →</button>` : ''}
       <details ${attached?'hidden':''} class="destination" ${aiOutputTarget || aiOutputFolder ? 'open' : ''}><summary>AI 写入位置</summary>
         <section class="ai-output ai-output-primary"><div><span>${outputText}</span></div><button class="quiet" id="choose-ai-output">选择文件夹</button><button class="quiet" id="create-ai-workspace">新建工作区</button>${workspaceActions}</section>
       </details>
@@ -648,7 +650,7 @@ function render() {
     workspace: { title: '资料空间', subtitle: '原文件留在原位置 · 索引存于本机', content: workspacePanel() },
     search: { title: '本地搜索', subtitle: '按名称、路径、备注和标签查询', content: searchPanel() },
     assistant: { title: 'AI 协作台', subtitle: '本地生成、云端协作与受控写入', content: assistantPanel() },
-    tasks: { title: '后台任务', subtitle: '索引、媒体与下载进度', content: activeView === 'tasks' ? tasksPage() : '' },
+    tasks: { title: '后台任务', subtitle: '本机协作、索引与下载', content: activeView === 'tasks' ? tasksPage() : '' },
     diagnostics: { title: '索引诊断', subtitle: '查看正文、OCR、向量与缩略图的本机处理状态', content: diagnosticsPage() },
     settings: { title: '设置', subtitle: '界面、数据与模型', content: settingsPage() },
     about: { title: '关于', subtitle: '版本、更新与应用信息', content: aboutPage() },
@@ -735,6 +737,7 @@ async function startFreshDatabase() {
 async function loadFolderRefs() { folderRefs = await invoke<FolderRef[]>('list_folder_refs'); }
 function changePage(view: View) {
   selection.clear(); navigationId++; previewId++; preview = null; activeView = view;
+  if(view==='tasks')void refreshCrew(render).catch(showTaskError);
   activeFolder = null; browserHistory = []; folderEntries = []; browserPath = null;
   window.scrollTo(0,0);
 }
@@ -1453,7 +1456,21 @@ document.addEventListener('keydown', event => {
     event.preventDefault(); openLauncher();
   }
 });
+watchCrew(render);
+let dispatching=false;
 function bind() {
+  bindCrew(render,reason=>{error=String(reason);render();});
+  document.querySelector<HTMLButtonElement>('#start-crew')?.addEventListener('click',async()=>{
+    const field=document.querySelector<HTMLTextAreaElement>('#question')!;
+    const goal=field.value.trim(),files=attachments.get(activeConversationId);
+    if(!goal){field.focus();field.setCustomValidity('请先填写协作目标');field.reportValidity();field.oninput=()=>field.setCustomValidity('');return;}
+    if(!files||dispatching||isWorking)return;
+    dispatching=true;error='';
+    try{
+      const id=await invoke<string>('enqueue_crew',{goal,files});
+      changePage('tasks');render();await refreshCrew(render,id);await refreshBackgroundTasks();
+    }catch(reason){error=String(reason);render();}finally{dispatching=false;}
+  });
   document.querySelector('#quick-open')?.addEventListener('click',openLauncher);
   bindFilters();
   document.querySelectorAll<HTMLElement>('[data-pref]').forEach(button=>button.onclick=()=>{

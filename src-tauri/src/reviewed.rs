@@ -2,13 +2,13 @@ use super::*;
 
 #[derive(Debug, Deserialize)]
 pub(super) struct ReviewedFile {
-    id: String,
+    pub(super) id: String,
     text: String,
-    name: String,
+    pub(super) name: String,
     excerpt: Option<String>,
 }
 
-fn resolve(db: &Connection, file: &ReviewedFile) -> Result<IndexItem, String> {
+fn checked_path(db: &Connection, file: &ReviewedFile) -> Result<(IndexItem, PathBuf), String> {
     let changed = "文件或权限已变化，请重新选择并审阅。";
     let (item, root) = db.query_row("SELECT i.id,i.item_type,i.name,i.path,'','[]',f.cloud_policy,i.cloud_policy,0,i.content_status,i.content_reason_code,i.extracted_chars,i.content_indexed_at,f.root_path FROM index_items i JOIN folder_refs f ON i.folder_id=f.id WHERE i.id=?1 AND i.item_type='file'", [&file.id], |r| Ok((index_item_row(r)?, r.get::<_,String>(13)?))).map_err(|_|changed)?;
     let path = Path::new(&item.path);
@@ -20,8 +20,6 @@ fn resolve(db: &Connection, file: &ReviewedFile) -> Result<IndexItem, String> {
     if item.cloud_policy != CloudPolicy::CloudAllowed
         || item.name != file.name
         || !matches!(preview_mime(&ext), Some(("text", _)))
-        || file.text.trim().is_empty()
-        || file.text.contains('\0')
     {
         return Err(changed.into());
     }
@@ -31,6 +29,16 @@ fn resolve(db: &Connection, file: &ReviewedFile) -> Result<IndexItem, String> {
     if target != fs::canonicalize(root).map_err(|_| changed)?.join(relative)
         || !target.is_file()
         || fs::metadata(&target).map_err(|_| changed)?.len() > 1048576
+    {
+        return Err(changed.into());
+    }
+    Ok((item, target))
+}
+fn resolve(db: &Connection, file: &ReviewedFile) -> Result<IndexItem, String> {
+    let changed = "文件或权限已变化，请重新选择并审阅。";
+    let (item, target) = checked_path(db, file)?;
+    if file.text.trim().is_empty()
+        || file.text.contains('\0')
         || fs::read_to_string(target).map_err(|_| changed)? != file.text
     {
         return Err(changed.into());
@@ -122,4 +130,22 @@ mod tests {
         fs::remove_file(path).unwrap();
         fs::remove_dir(dir).unwrap();
     }
+}
+
+pub(super) fn reopen(db: &Connection, id: &str) -> Result<ReviewedFile, String> {
+    let name: String = db
+        .query_row(
+            "SELECT name FROM index_items WHERE id=?1 AND item_type='file'",
+            [id],
+            |r| r.get(0),
+        )
+        .map_err(|_| "来源已移除")?;
+    let mut file = ReviewedFile {
+        id: id.into(),
+        name,
+        text: String::new(),
+        excerpt: None,
+    };
+    file.text = fs::read_to_string(checked_path(db, &file)?.1).map_err(|_| "无法读取来源")?;
+    Ok(file)
 }

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod coordination;
+mod crew;
 mod reviewed;
 const REVIEWED_REASON: &str = "手选资料 · 仅本机分析，不搜索其他文件。";
 use aes_gcm::{
@@ -2109,6 +2110,7 @@ fn initialize_database(connection: &Connection) -> Result<(), String> {
         "cloud_policy",
         "TEXT NOT NULL DEFAULT 'local_only'",
     )?;
+    crew::init(connection)?;
     ensure_column(connection, "agent_links", "local_answer_id", "TEXT")?;
     ensure_column(connection, "index_items", "source_size", "INTEGER")?;
     ensure_column(connection, "index_items", "source_modified_ms", "INTEGER")?;
@@ -6091,6 +6093,9 @@ fn clear_local_data(input: ClearLocalDataInput, state: State<'_, AppState>) -> R
     match input.scope.as_str() {
         "conversations" => {
             transaction
+                .execute("DELETE FROM crew_jobs", [])
+                .map_err(|e| e.to_string())?;
+            transaction
                 .execute("DELETE FROM agent_links", [])
                 .map_err(|e| e.to_string())?;
             transaction
@@ -9397,6 +9402,7 @@ fn main() {
                     app_data_dir()?,
                     state.folder_watch_status.clone(),
                 );
+                crew::start(app.handle().clone());
                 start_index_worker(app.handle().clone(), app_data_dir()?);
                 start_media_worker(
                     app.handle().clone(),
@@ -9487,6 +9493,9 @@ fn main() {
             coordination::open_task_card,
             prepare_agent_run,
             review_excerpts,
+            crew::enqueue_crew,
+            crew::list_crew,
+            crew::control_crew,
             run_local_agent_task,
             run_cloud_collaboration,
             cancel_agent_run,
