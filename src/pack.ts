@@ -1,4 +1,4 @@
-export type Source = { name:string; text:string };
+export type Source = { id?:string; name:string; text:string };
 export const supported = /\.(txt|md|csv|json|log|rs|ts|js|html|css|xml|ya?ml|toml)$/i;
 export const limit = 100_000;
 
@@ -23,7 +23,7 @@ export function compile(task:string, sources:Source[], english:boolean) {
   return {output,masked};
 }
 
-export function openPack(input?:Source[], english=false, draft?:{files:Source[]; task:string}) {
+export function openPack(input?:Source[], english=false, draft?:{files:Source[]; task:string}, handoff?:(files:Source[],task:string)=>Promise<boolean>) {
   if (document.querySelector('#pack')) return;
   const desktop = input!==undefined;
   const t = (zh:string,en:string)=>english?en:zh;
@@ -40,13 +40,26 @@ export function openPack(input?:Source[], english=false, draft?:{files:Source[];
     ${desktop?'':`<button data-add>＋ ${t('选择文本文件','Add text files')}</button><input hidden type="file" multiple><button data-sample>${t('载入示例','Load example')}</button>`}
     <p>${t('仅在本机处理。不自动发送。规则可能漏掉敏感信息，请逐项核对。','Processed locally. Nothing is sent. Patterns can miss sensitive data. Review before copying.')}</p></section>
     <section class="pack-review"><div class="pack-line"><b>${t('复制前审阅','Review before copying')}</b><span data-masked></span></div>
-    <pre tabindex="0"></pre><footer><output role="status"></output><button data-copy>${t('复制 Markdown','Copy Markdown')}</button></footer></section></div>`;
+    <pre tabindex="0"></pre><footer><output role="status"></output>${handoff?'<button data-handoff>交给本机助手</button>':''}<button data-copy>${t('复制 Markdown','Copy Markdown')}</button></footer></section></div>`;
   document.body.append(dialog);
   const el = <T extends HTMLElement=HTMLElement>(selector:string)=>dialog.querySelector<T>(selector)!;
   const goal=el<HTMLTextAreaElement>('textarea'), status=el('output'), copy=el<HTMLButtonElement>('[data-copy]');
   let files = input?.slice() ?? [];
   let busy = false, example=false;
+  const send=el<HTMLButtonElement>('[data-handoff]');
+  if(send) send.onclick=async()=>{
+    dialog.querySelectorAll('button,textarea').forEach(e=>e.setAttribute('disabled',''));
+    status.textContent='核对资料中…';
+    let failure='';
+    try { if(await handoff!(files.slice(),goal.value) && dialog.open) dialog.close(); }
+    catch(reason){failure=String(reason)}
+    finally {
+      dialog.querySelectorAll('button,textarea').forEach(e=>e.removeAttribute('disabled'));
+      update(); if(failure) status.textContent=failure;
+    }
+  };
   function update() {
+    if(send) send.disabled=true;
     if (files.reduce((size,file)=>size+file.text.length,0)>limit) {
       el('pre').textContent=''; el('[data-masked]').textContent=''; copy.disabled=true;
       status.textContent=t('超过 10 万字符，请移除部分文件','Over 100,000 characters. Remove files.');return;
@@ -56,6 +69,10 @@ export function openPack(input?:Source[], english=false, draft?:{files:Source[];
     el('[data-masked]').textContent=t(`已遮盖 ${masked} 处`,`${masked} masked`);
     status.textContent=t(`${output.length.toLocaleString()} 字符`,`${output.length.toLocaleString()} characters`);
     copy.disabled=busy || !files.length || output.length>limit;
+    if(send) {
+      send.disabled=copy.disabled||files.length>6;
+      if(files.length>6) status.textContent='本机助手最多接收 6 份';
+    }
     if(output.length>limit) status.textContent=t('超过 10 万字符，请移除部分文件','Over 100,000 characters. Remove files.');
   }
   function draw() {

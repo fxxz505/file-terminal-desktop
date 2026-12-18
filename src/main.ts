@@ -387,6 +387,15 @@ let taskCards: TaskCard[] = [];
 let taskMode = false;
 let shareHistory = false;
 // Drafts never leave this webview. Consent to share history is not a draft field.
+type Attachment = Source & {excerpt:string};
+const attachments = new Map<string|null,Attachment[]>();
+function attachmentList(files:Attachment[]) {
+  return `<section class="reviewed-files" aria-label="本次资料">
+    <header><b>仅本机 · ${files.length} 份资料</b><span>${status.modelInstalled&&status.runtimeInstalled?'每份最多 500 字':'模型未就绪，仅整理摘录'} · 点击预览</span></header>
+    <div class="source-tabs">${files.map((f,i)=>`<div><button type="button" data-excerpt="${i}" aria-pressed="false" title="${escapeHtml(f.name)}">[${i+1}] ${escapeHtml(f.name)} · ${Array.from(f.excerpt).length} 字</button><button type="button" data-detach="${i}" aria-label="移除 ${escapeHtml(f.name)}">×</button></div>`).join('')}</div>
+    <pre tabindex="0" hidden></pre>
+  </section>`;
+}
 const drafts = new Map<string | null, string>();
 let draftQuestion = '';
 let historyQuery = '';
@@ -450,6 +459,7 @@ function historyRail() {
 }
 
 function assistantPanel() {
+  const attached=attachments.get(activeConversationId);
   const outputText = aiOutputTarget ? `本次工作区：${escapeHtml(aiOutputTarget.displayPath)}` : aiOutputFolder ? `下次写入：${escapeHtml(displayPath(aiOutputFolder))}` : '未指定时保存到软件的 AI Outputs 文件夹';
   const workspaceActions = aiOutputTarget ? `<div class="workspace-output-actions"><button class="quiet" id="open-ai-output-folder">在软件中查看输出文件夹</button><button class="quiet" id="reveal-ai-output-folder">在资源管理器中打开</button></div>` : '';
   const cloudEscalation = agentRun?.status === 'needs_cloud_assistance'
@@ -481,18 +491,19 @@ function assistantPanel() {
   const fresh = !messages && !agentRun && !isWorking;
   return `<section class="assistant-shell ${fresh ? 'fresh' : ''}">
     <section class="assistant-main">
-      ${fresh ? `<section class="task-welcome">${folderArt}<h2>想用这些资料做什么？</h2></section>` : ''}
+      ${fresh ? `<section class="task-welcome">${folderArt}<h2>${attached?'基于所选资料提问':'想用这些资料做什么？'}</h2></section>` : ''}
       ${messages ? `<section class="conversation-messages assistant-messages">${messages}</section>` : ''}
       ${runFeedback}
       <form id="ask-form" class="composer">
+        ${attached?attachmentList(attached):''}
         <textarea ${isWorking ? 'readonly' : ''} id="question" aria-label="你想完成什么？" rows="3" maxlength="2000" placeholder="描述任务，或输入要查找的资料…"></textarea>
-        <div class="compose-tools">${assistantModelChoice()}
-          ${executionPreference!=='local' ? `<label class="share-history"><input type="checkbox" id="share-history" ${shareHistory?'checked':''}>附带最近 6 条提问</label>`:''}
+        <div class="compose-tools">${attached?'<span class="local-mode">仅使用以上摘录 · 不附带历史</span>':assistantModelChoice()}
+          ${!attached && executionPreference!=='local' ? `<label class="share-history"><input type="checkbox" id="share-history" ${shareHistory?'checked':''}>附带最近 6 条提问</label>`:''}
           <button ${isWorking ? 'disabled' : ''} type="submit" title="发送 (Ctrl + Enter)" aria-label="${taskButtonLabel}">${icons.arrow}</button>
         </div>${taskStatus}
       </form>
-      ${fresh ? prompts : ''}
-      <details class="destination" ${aiOutputTarget || aiOutputFolder ? 'open' : ''}><summary>AI 写入位置</summary>
+      ${fresh && !attached ? prompts : ''}
+      <details ${attached?'hidden':''} class="destination" ${aiOutputTarget || aiOutputFolder ? 'open' : ''}><summary>AI 写入位置</summary>
         <section class="ai-output ai-output-primary"><div><span>${outputText}</span></div><button class="quiet" id="choose-ai-output">选择文件夹</button><button class="quiet" id="create-ai-workspace">新建工作区</button>${workspaceActions}</section>
       </details>
     </section>
@@ -750,12 +761,23 @@ async function buildContext() {
       if(request!==navigationId) return;
       const result=await invoke<FilePreview>('preview_file',{path:item.path});
       if(result.kind!=='text'||result.truncated||!result.content.trim()) throw new Error(`${item.name} 无可用正文或超过 1 MB`);
-      sources.push({name:item.name,text:result.content});
+      sources.push({id:item.id,name:item.name,text:result.content});
     }
     const checked=await eligible();
     if(request!==navigationId) return;
     if(checked.some((entry,i)=>entry.path!==entries[i].path)) throw new Error('文件已移动，请刷新后重试。');
-    openPack(sources);
+    openPack(sources,false,undefined,async(files,task)=>{
+      if(isWorking) throw new Error('请等待当前任务结束。');
+      if((drafts.has(null)||attachments.has(null))&&!window.confirm('替换新对话中的未发送草稿和附件？'))return false;
+      const excerpts=await invoke<string[]>('review_excerpts',{files});
+      if(request!==navigationId || !document.querySelector('#pack[open]'))return false;
+      resetTask();switchThread(null);aiOutputTarget=null;taskMode=false;
+      executionPreference='local';
+      attachments.set(null,files.map((file,i)=>({...file,excerpt:excerpts[i]})));
+      updateDraft(task);changePage('assistant');render();
+      requestAnimationFrame(()=>document.querySelector<HTMLTextAreaElement>('#question')?.focus());
+      return true;
+    });
   } catch(reason) { if(request===navigationId) notifyImport(String(reason)); }
 }
 function wireDrive() {
@@ -1043,16 +1065,20 @@ async function runEnvironmentAcceptance() { isWorking = true; error = ''; render
 async function loadAgentEvidenceReport() { if (!agentRun) return; isWorking = true; error = ''; render(); try { agentEvidenceReport = await invoke<AgentEvidenceReport>('get_agent_evidence_report', { input: { runId: agentRun.id } }); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
 async function ask(question: string) {
   if (isWorking) return;
-  const includeHistory = shareHistory; shareHistory=false;
+  const key=activeConversationId;
+  const reviewed=attachments.get(key);
+  const includeHistory = !reviewed && shareHistory; shareHistory=false;
   resetTask(); updateDraft(''); isWorking = true; render();
   try {
-    agentRun=await invoke<AgentRun>('prepare_agent_run',{input:{question,conversationId:activeConversationId,executionPreference,includeHistory}});
+    agentRun=await invoke<AgentRun>('prepare_agent_run',{input:{question,conversationId:activeConversationId,executionPreference:reviewed?'local':executionPreference,includeHistory,reviewed}});
+    attachments.delete(key);
+    if(reviewed && agentRun.conversationId) attachments.set(agentRun.conversationId,reviewed);
     agentResults=agentRun.matches ?? [];
     activeConversationId = agentRun.conversationId ?? activeConversationId;
     await loadConversationHistory();
     if (agentRun.status === 'awaiting_local_execution') {
       agentRun = {...agentRun, status: 'running_local', feedback: '正在分析本机资料…'}; render();
-      await ensureAiWorkspace();
+      if(!reviewed) await ensureAiWorkspace();
       agentRun = await invoke<AgentRun>('run_local_agent_task', { runId: agentRun.id });
     }
     if (agentRun.route === 'cloud_auto' && ['prepared', 'needs_cloud_assistance'].includes(agentRun.status)) {
@@ -1185,7 +1211,7 @@ async function installLocalTool(tool: string) { if (!window.confirm('将调用 W
 async function runWorkspaceCheck() { if (!aiOutputTarget) return; const command = document.querySelector<HTMLSelectElement>('#workspace-check-command')?.value ?? 'npm run build'; isWorking = true; error = ''; workspaceAction = null; render(); try { workspaceAction = await invoke<WorkspaceActionResult>('run_workspace_check', { input: { workspaceId: aiOutputTarget.workspaceId, command, runId: agentRun?.id } }); if (agentRun) { agentRun = { ...agentRun, status: workspaceAction.status }; agentEvents = await invoke<AgentEvent[]>('list_agent_events', { input: { runId: agentRun.id } }); } } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
 async function autoRepairAgentRun() { if (!agentRun || !aiOutputTarget) return; const command = document.querySelector<HTMLSelectElement>('#workspace-check-command')?.value ?? 'npm run build'; isWorking = true; error = ''; workspaceAction = null; render(); try { workspaceAction = await invoke<WorkspaceActionResult>('auto_repair_agent_run', { input: { runId: agentRun.id, workspaceId: aiOutputTarget.workspaceId, command } }); agentRun = { ...agentRun, status: workspaceAction.status, feedback: workspaceAction.status === 'repair_complete' ? '自动最小修复已通过固定检查。' : '自动最小修复后检查仍失败，已停止自动循环。' }; agentEvents = await invoke<AgentEvent[]>('list_agent_events', { input: { runId: agentRun.id } }); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
 async function retryAgentRun() { if (!agentRun) return; isWorking = true; error = ''; render(); try { if (agentRun.status === 'needs_cloud_assistance' && agentRun.route === 'cloud_auto') { await ensureAiWorkspace(); await sendCurrentRun(false); await autoApplyLowRiskAdvice(); } else { agentRun = await invoke<AgentRun>('retry_agent_run', { input: { runId: agentRun.id } }); if (agentRun.route === 'cloud_auto') { await ensureAiWorkspace(); await sendCurrentRun(false); await autoApplyLowRiskAdvice(); } } agentEvents = await invoke<AgentEvent[]>('list_agent_events', { input: { runId: agentRun.id } }); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
-async function deleteConversation(conversationId: string) { if (!window.confirm('删除该本地对话记录？此操作无法撤销。')) return; isWorking = true; error = ''; render(); try { await invoke('delete_conversation', { input: { conversationId } }); drafts.delete(conversationId); if (activeConversationId === conversationId) { resetTask(); aiOutputTarget=null; switchThread(null); } await loadConversationHistory(); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
+async function deleteConversation(conversationId: string) { if (!window.confirm('删除该本地对话记录？此操作无法撤销。')) return; isWorking = true; error = ''; render(); try { await invoke('delete_conversation', { input: { conversationId } }); drafts.delete(conversationId); attachments.delete(conversationId); if (activeConversationId === conversationId) { resetTask(); aiOutputTarget=null; switchThread(null); } await loadConversationHistory(); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
 async function deleteCloudProvider() { if (!cloudConfig || !window.confirm(`删除供应商“${cloudConfig.displayName}”及其 Windows 凭据？`)) return; isWorking = true; error = ''; render(); try { await invoke('delete_cloud_provider', { input: { providerId: cloudConfig.providerId } }); cloudConfig = null; cloudOriginalProviderId = null; cloudDraft = cloudDraftFromConfig(null); cloudModels = []; cloudProviders = await invoke<CloudProviderConfig[]>('list_cloud_providers'); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
 async function saveSensitiveRule(event: SubmitEvent) { event.preventDefault(); const name = document.querySelector<HTMLInputElement>('#sensitive-rule-name')?.value.trim() ?? ''; const pattern = document.querySelector<HTMLInputElement>('#sensitive-rule-pattern')?.value.trim() ?? ''; isWorking = true; error = ''; formWarning = null; render(); try { await invoke<SensitiveRule>('save_sensitive_rule', { input: { name, pattern, enabled: true } }); sensitiveRules = await invoke<SensitiveRule[]>('list_sensitive_rules'); } catch (reason) { formWarning = { target: 'rules', message: String(reason) }; } finally { isWorking = false; render(); } }
 async function updateSensitiveRule(rule: SensitiveRule, enabled: boolean) { isWorking = true; error = ''; render(); try { await invoke<SensitiveRule>('save_sensitive_rule', { input: { id: rule.id, name: rule.name, pattern: rule.pattern, enabled } }); sensitiveRules = await invoke<SensitiveRule[]>('list_sensitive_rules'); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
@@ -1522,6 +1548,21 @@ function bind() {
     resetTask(); switchThread(null); aiOutputTarget=null; render(); document.querySelector<HTMLTextAreaElement>('#question')?.focus();
   });
   document.querySelector<HTMLInputElement>('#share-history')?.addEventListener('change',event=>{shareHistory=(event.target as HTMLInputElement).checked;});
+  const tabs=document.querySelectorAll<HTMLButtonElement>('[data-excerpt]');
+  tabs.forEach(btn=>btn.onclick=()=>{
+    const pre=document.querySelector<HTMLElement>('.reviewed-files pre')!;
+    pre.hidden=btn.getAttribute('aria-pressed')==='true';
+    tabs.forEach(tab=>tab.setAttribute('aria-pressed',String(tab===btn&&!pre.hidden)));
+    pre.textContent=attachments.get(activeConversationId)?.[Number(btn.dataset.excerpt)].excerpt??'';
+    pre.scrollTop=0;
+  });
+  document.querySelectorAll<HTMLButtonElement>('[data-detach]').forEach(btn=>btn.onclick=()=>{
+    if(isWorking)return;
+    const files=attachments.get(activeConversationId);
+    files?.splice(Number(btn.dataset.detach),1);
+    if(!files?.length)attachments.delete(activeConversationId);
+    executionPreference='local';render();document.querySelector<HTMLTextAreaElement>('#question')?.focus();
+  });
   const composer = document.querySelector<HTMLTextAreaElement>('#question');
   if (composer) {
     composer.value=draftQuestion;
@@ -1535,7 +1576,14 @@ function bind() {
   document.querySelectorAll<HTMLButtonElement>('[data-card]').forEach(btn=>btn.onclick=()=>showTask(btn.dataset.card!));
   document.querySelector('#reuse-request')?.addEventListener('click',()=>{
     const card=taskCards.find(c=>c.id===agentRun?.id); if(!card)return;
+    if(agentRun?.reason.startsWith('手选资料')) {
+      const files=attachments.get(activeConversationId);
+      if(!files || files.length!==agentRun.sourceCitations.length || files.some((file,i)=>file.id!==agentRun?.sourceCitations[i].id)) {
+        error='原任务的附件已变更或过期，请在资料空间重新选择并审阅。';render();return;
+      }
+    }
     if (draftQuestion && !window.confirm('用原任务替换当前草稿？')) return;
+    if(agentRun?.route==='local') executionPreference='local';
     resetTask(); updateDraft(card.question); render(); document.querySelector<HTMLTextAreaElement>('#question')?.focus();
   });
   document.querySelectorAll<HTMLButtonElement>('[data-prompt]').forEach(btn=>btn.onclick=()=>{

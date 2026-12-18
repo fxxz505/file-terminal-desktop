@@ -227,3 +227,17 @@ body, #app { background:white; color:var(--ink); font:14px/1.55 'Segoe UI','Micr
 #app .drive-row:has(.pack-select:checked) { background:var(--tint); }
 .drive-location span { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 #app #pack-build:enabled { background:var(--iris); color:white; }
+#app .reviewed-files { max-height: 275px; overflow:auto; background:#f5f6fc; border-radius:12px; padding:10px 14px; margin-bottom:12px; }
+#app .reviewed-files :is(header,div) { display:flex; align-items:baseline; justify-content:space-between; gap:8px; padding:0; background:none; border:none; min-height:0; flex-wrap:wrap; }
+#app .reviewed-files header { color:#343bad; font-size:14px; margin:2px 0 6px; }
+#app .reviewed-files .source-tabs { justify-content:flex-start; max-height:90px; overflow:auto; }
+#app .reviewed-files .source-tabs>div { background:white; border:1px solid #e2e5f4; border-radius:8px; gap:0; overflow:hidden; }
+#app .reviewed-files pre { margin:8px 0 0; max-height:110px; overflow:auto; font:14px/1.6 'Segoe UI','Microsoft YaHei UI',sans-serif; white-space:pre-wrap; overflow-wrap:anywhere; }
+#app .reviewed-files button { color:#57657b; background:none; padding:6px 9px; font-size:14px; border:none; border-radius:0; max-width:220px; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+#app .reviewed-files button[data-excerpt]:is(:hover,[aria-pressed=true]) { background:#e1e5ff; color:#3038a8; }
+#app .reviewed-files button:hover { color:#9a263d; background:#ffe7ed; }
+#app .reviewed-files :is(span,small),#app .local-mode { color:#606987; font-size:13px; }
+#app .assistant-shell:has(.reviewed-files) .assistant-main { padding-top:16px; }
+#app .assistant-shell:not(.fresh):has(.reviewed-files) .composer { position:static; }
+#pack [data-handoff] { margin-left:auto; color:#344cc5; font-weight:600; }
+#pack footer:has([data-handoff]) { flex-wrap:wrap; }

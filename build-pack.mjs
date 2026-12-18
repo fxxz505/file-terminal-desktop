@@ -12,4 +12,4 @@ ${outputText}
 openPack(undefined,location.hash==='#en'||(location.hash!=='#zh'&&!navigator.language.startsWith('zh')));
 </script></body></html>`;
 mkdirSync('docs',{recursive:true});
-writeFileSync('docs/context-pack.html',html);
+writeFileSync('docs/context-pack.html',html.replaceAll('\r\n','\n'));

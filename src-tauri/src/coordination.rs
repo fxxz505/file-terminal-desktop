@@ -215,7 +215,11 @@ pub(super) fn open_task_card(
         return Ok(current.run.clone());
     }
     task.route = "local".into();
-    task.reason = "已从本机历史恢复，不会重发云端请求。".into();
+    if task.reason == REVIEWED_REASON {
+        task.feedback = "手选附件已过期。请回到资料空间重新选择并审阅。".into();
+    } else {
+        task.reason = "已从本机历史恢复，不会重发云端请求。".into();
+    }
     if let Some(text) = task.advice.as_deref() {
         task.cloud_advice = Some(parse_cloud_advice(text));
         if matches!(task.status.as_str(), "interrupted" | "awaiting_approval")

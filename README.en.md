@@ -22,4 +22,6 @@ The sample brief includes mobile at launch. The review postpones it. Remove one 
 
 The Chinese-language desktop app indexes folders in place. Browse, preview and search offline. Optional local models and cloud providers support reviewed handoffs and file proposals. In a folder, check indexed text files explicitly allowed for cloud use to prepare a pack. Local-only and ask-every-time files are excluded. Preparing a pack does not submit a model request.
 
+Click **交给本机助手** to draft a local question. Preview each tab before pressing Ctrl+Enter. The assistant receives only the question and the first 500 characters of each masked document (up to six), without history or library search. With no local model, the app lists excerpts instead. Changed files or permissions require a new review. Attachments expire on restart; questions and answers, including fallback excerpts, remain in local history.
+
 The desktop changes described here are on `main`. [Earlier releases](https://github.com/fxxz505/file-terminal-desktop/releases) predate Context Pack. See [development instructions](CONTRIBUTING.md) for the current build.

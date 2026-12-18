@@ -341,4 +341,25 @@ test('context pack checks policy again before showing the exact clipboard payloa
   expect(text.replaceAll('\r\n','\n')).toBe(await page.locator('#pack pre').textContent());
   expect(text).toContain('Ship Friday. Email [REDACTED]');
   expect(text).not.toContain('D:/Docs');
+  await page.evaluate(()=>{
+    const original=window.__TAURI_INTERNALS__.invoke;
+    window.requests=[];
+    window.__TAURI_INTERNALS__.invoke=async(command,args)=>{
+      if(command==='review_excerpts')return ['Ship Friday. Email [已脱敏]'];
+      if(command==='prepare_agent_run'){window.requests.push(args.input);throw '文件或权限已变化'}
+      return original(command,args);
+    };
+  });
+  await page.locator('[data-handoff]').click();
+  await expect(page.locator('#question')).toHaveValue('Summarize');
+  await expect(page.locator('#share-history,#assistant-model-choice')).toHaveCount(0);
+  await page.locator('[data-excerpt]').click();
+  await expect(page.locator('.reviewed-files pre')).toHaveText('Ship Friday. Email [已脱敏]');
+  expect(await page.evaluate(()=>window.requests)).toEqual([]);
+  await page.locator('#question').press('Control+Enter');
+  await expect(page.locator('#question')).toHaveValue('Summarize');
+  expect(await page.evaluate(()=>window.requests)).toMatchObject([{executionPreference:'local',includeHistory:false,question:'Summarize',reviewed:[{id:'brief.md',excerpt:'Ship Friday. Email [已脱敏]'}]}]);
+  await page.locator('[data-detach]').click();
+  await expect(page.locator('.reviewed-files')).toHaveCount(0);
+  await expect(page.locator('#assistant-model-choice')).toBeVisible();
 });
