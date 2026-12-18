@@ -258,6 +258,14 @@ test('browse folders, navigate history and restore focus after preview on a lapt
   await expect(page.locator('.drive-folder')).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(page.locator('.drive-item').first()).toContainText('2.txt');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('.drive-item').last()).toBeFocused();
+  await page.getByRole('button',{name:'列表视图'}).click();
+  await expect(page.locator('.drive-list')).toHaveCSS('display','block');
+  await page.locator('[data-root]').click();
+  await expect(page.locator('.drive-folder')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('[data-layout=list]')).toHaveAttribute('aria-pressed','true');
   await page.keyboard.press('Control+f');
   await expect(page.locator('#library-filter')).toBeFocused();
   await page.keyboard.type('2');

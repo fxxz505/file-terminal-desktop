@@ -82,11 +82,74 @@
 #app .drive button.primary:enabled:hover{background:#43443c;color:white}
 
 /* Align file names even where a row cannot be included in a context pack. */
-#app .drive-list:has(.pack-select) .drive-row:not(:has(.pack-select)) .drive-item{margin-left:24px}
-#app .drive:has(.pack-select) .drive-head{padding-left:34px}
+#app .drive:not(.tiles) .drive-list:has(.pack-select) .drive-row:not(:has(.pack-select)) .drive-item{margin-left:24px}
+#app .drive:not(.tiles):has(.pack-select) .drive-head{padding-left:34px}
 #app .drive .drive-row .drive-item:hover{background:transparent}
 #app .drive .drive-row:hover{background:#f7f6f2}
 #app .drive .drive-row:has(.pack-select:checked){background:#fcf1e8}
-#app .drive-name i:not(.directory) svg{color:#77776c}
+
 #app .drive-row{border-bottom-color:#efeee9}
 #app .inspector-preview :is(pre,b){color:var(--ink)}
+
+/* Library navigation and file artwork */
+.roots {margin-top:22px;border-top:1px solid var(--line);padding-top:18px;min-width:0}
+.compact .roots {display:none}
+.roots h3 {font-size:12px;color:var(--muted);margin:0 12px 8px;font-weight:500}
+.roots button {width:100%;display:flex;align-items:center;gap:12px;background:none;border:none;border-radius:8px;padding:10px 13px;color:#565650;font-size:14px}
+.roots span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.roots svg {width:18px;height:18px;flex:none;fill:#ffc78a;stroke:#be682c;stroke-width:1.4}
+.roots button:hover,.roots button[aria-pressed=true] {background:#ebe9e2;color:var(--ink)}
+.layout-switch {display:flex;padding:3px;background:var(--rail);border-radius:9px;margin-left:4px}
+#app .layout-switch button {padding:6px 8px;color:var(--muted)}
+#app .layout-switch [aria-pressed=true] {background:white;box-shadow:0 1px 4px #33291920;color:var(--ink)}
+.layout-switch svg {width:17px;height:17px;stroke:currentColor;stroke-width:1.7;fill:none}
+#app .drive-name i .paper {stroke:none;color:#5186da}
+#app .drive-name i .sheet {color:#38a17c}
+#app .drive-name i .print {color:#db6046}
+#app .drive-name i .image {color:#9373ce}
+#app .drive-item .policy {justify-self:start;border-radius:6px;background:#f4f4f1;padding:4px 8px;font-size:12px;color:#605f59}
+#app .drive-item [data-access=ask_each_time] {background:#fff2db;color:#8a5316}
+#app .drive-item [data-access=cloud_allowed] {background:#e6f4ee;color:#23674d}
+#app .tiles .drive-head {display:flex;padding:0;gap:12px;border:none;background:none}
+#app .tiles .drive-head .policy {display:none}
+#app .tiles .drive-head button {padding:8px 10px;margin-bottom:6px}
+#app .tiles .drive-list {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(198px,100%),1fr));gap:16px;padding:0 0 20px}
+#app .tiles .drive-row {position:relative;border:1px solid var(--line);border-radius:14px;box-shadow:0 2px 4px #26200e06;overflow:hidden}
+#app .tiles .drive-row[hidden] {display:none}
+#app .tiles .drive-row .drive-item {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;padding:7px 7px 12px;margin:0;border-radius:13px;outline-offset:-2px}
+#app .tiles .drive-name {grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+#app .tiles .drive-name i {display:grid;place-items:center;border-radius:9px;height:106px;background:#f7f7f5}
+#app .tiles .drive-name .directory {background:#fcf6ec}
+#app .tiles .drive-name svg {width:52px;height:56px;filter:drop-shadow(0 4px 3px #43331516)}
+#app .tiles .directory svg {width:78px;height:78px;stroke:none;fill:#f4ae45}
+#app .tiles .drive-name span,#app .tiles .drive-item>span:nth-child(2) {padding-left:8px}
+#app .tiles .drive-name b {font-weight:600}
+#app .tiles .drive-item .policy {display:block;margin-right:6px}
+#app .tiles .drive-tool,#app .tiles .pack-select {position:absolute;top:10px;left:10px;margin:0;z-index:1}
+#app .tiles .pack-select {top:17px;left:17px}
+#app .tiles .more {left:auto;right:10px}
+#app .tiles .drive-row:hover {border-color:#c8c6bc;box-shadow:0 3px 10px #35290d0d}
+#app .tiles .drive-row:focus-within {background:#fffaf6;border-color:#e78f6f}
+#app .tiles .drive-row:has(.pack-select:checked) {border-color:var(--accent)}
+#app .drive-name .directory svg {stroke:none}
+#app .fresh:not(:has(.reviewed-files)) .task-welcome {justify-content:center;flex-direction:column;gap:14px;margin-bottom:12px}
+#app .task-welcome svg {color:#ef5727;width:65px;height:48px}
+#app .fresh .assistant-main {padding-top:clamp(8px,calc(30vh - 200px),124px)}
+#app .fresh .composer {padding:20px;border-radius:22px;box-shadow:0 2px 5px #492c1010,0 14px 42px #492c100b}
+#app .fresh .prompt-list button {background:white;border:1px solid var(--line);padding:18px;align-items:center;gap:12px}
+#app .fresh .prompt-list svg {width:36px;height:36px;border-radius:11px;background:#fff0e7;padding:9px;margin:0}
+#app .fresh .prompt-list button:nth-child(2) svg {background:#e8f6ef}
+#app .fresh .prompt-list button:last-child svg {background:#f1eefe}
+#app .fresh .prompt-list button:hover {background:#faf9f7;border-color:#c9c7c0}
+#app .fresh .assistant-main>[data-view=tasks] {align-self:center}
+#app .fresh .assistant-main {display:contents}
+#app .assistant-shell.fresh {display:flex;flex-wrap:wrap;gap:16px 24px;justify-content:center;align-items:center;padding-top:clamp(8px,calc(30vh - 200px),124px)}
+#app .assistant-shell.fresh:has(.reviewed-files) {padding-top:0}
+#app .fresh .assistant-main>:not(.destination,[data-view=tasks]),#app .fresh .destination[open],#app .fresh .assistant-details:has(details[open]) {width:100%;min-width:0}
+#app .fresh .assistant-main>[data-view=tasks] {padding:0}
+#app .fresh .assistant-details {border:none;margin:0;padding:0}
+#app .drive footer {z-index:2}
+#app .tiles .drive-item:focus-visible {outline:2px solid #d96a42}
+#app .tiles .drive-row:focus-within .drive-item {background:transparent}
+@media(max-height:760px){#app .assistant-shell.fresh {padding-top:0;gap:10px 18px}#app .fresh .task-welcome svg {height:32px}#app .fresh .task-welcome h2 {font-size:25px}}
+@media(max-width:1080px){#app .fresh .prompt-list button {padding:12px;gap:8px}}

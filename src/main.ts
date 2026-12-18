@@ -514,7 +514,7 @@ function assistantPanel() {
   const fresh = !messages && !agentRun && !isWorking;
   return `<section class="assistant-shell ${fresh ? 'fresh' : ''}">
     <section class="assistant-main">
-      ${fresh ? `<section class="task-welcome">${icons.spark}<h2>${attached?'基于所选资料提问':'今天想完成什么？'}</h2></section>` : ''}
+      ${fresh ? `<section class="task-welcome"><svg viewBox="0 0 80 58" aria-hidden="true"><g fill="currentColor" stroke="none">${Array.from({length:12},(_,i)=>`<rect x="30" y="3" width="7" height="24" rx="3.5" transform="rotate(${i*30} 33.5 30)"/>`).join('')}<path d="M66 0Q66 12 78 12Q66 12 66 24Q66 12 54 12Q66 12 66 0"/></g></svg><h2>${attached?'基于所选资料提问':'今天想完成什么？'}</h2></section>` : ''}
       ${messages ? (agentRun?.status==='awaiting_choice' ? `<details><summary>查看对话</summary><section class="conversation-messages assistant-messages">${messages}</section></details>` : `<section class="conversation-messages assistant-messages">${messages}</section>`) : ''}
       ${runFeedback}
       <form id="ask-form" class="composer">
@@ -551,6 +551,22 @@ function fileType(item: FolderEntry | FolderRef) {
   if (item.itemType === 'folder') return '文件夹';
   return item.name.match(/\.([a-z0-9]{1,8})$/i)?.[1].toUpperCase() || '文件';
 }
+let tiles = localStorage.getItem('file-terminal.layout') !== 'list';
+function folderRail() {
+  if (activeView !== 'workspace' || !folderRefs.length) return '';
+  return `<section class="roots"><h3>已接入文件夹</h3>${folderRefs.map(f=>`<button data-root="${escapeHtml(f.id)}" aria-pressed="${route[0]?.id===f.id}" title="${escapeHtml(f.displayPath)}">${icons.folder}<span>${escapeHtml(f.name)}</span></button>`).join('')}</section>`;
+}
+const libraryFolder = `<svg viewBox="0 0 80 72" aria-hidden="true">
+  <path fill="#e58c23" d="M5 17q0-5 5-5h20l8 7h32q5 0 5 5v33H5z"/>
+  <rect x="10" y="22" width="60" height="31" rx="3" fill="#fffaf0"/>
+  <path fill="#ffbb4e" d="M3 33q-1-5 5-5h64q6 0 5 5l-3 24q-1 5-6 5H12q-5 0-6-5z"/>
+  <path fill="#ffd37a" d="M3 33q-1-5 5-5h64q6 0 5 5l-1 6H4z"/>
+</svg>`;
+function fileArt(type:string) {
+  const family = /^(CSV|XLSX?|ODS)$/.test(type)?'sheet':/^(PNG|JPE?G|GIF|SVG|WEBP|BMP)$/.test(type)?'image':/^(PDF|PPTX?)$/.test(type)?'print':'text';
+  const mark = family==='sheet'?'M9 19h22v18H9zM9 25h22M9 31h22M16 19v18M24 19v18':family==='image'?'M8 36l9-12 6 8 4-5 6 9zM28 20a3 3 0 1 1-6 0 3 3 0 1 1 6 0':'M10 20h20M10 26h20M10 32h13';
+  return `<svg class="paper ${family}" viewBox="0 0 40 48" aria-hidden="true"><path fill="currentColor" d="M7 1h18l13 13v28q0 5-5 5H7q-5 0-5-5V6q0-5 5-5"/><path fill="white" opacity=".52" d="M25 1v9q0 4 4 4h9"/><path d="${mark}" fill="none" stroke="white" stroke-width="2" stroke-linecap="round"/></svg>`;
+}
 function folderList() {
   const rows: (FolderEntry | FolderRef)[] = route.length ? [...children] : [...folderRefs];
   const folder = (item: FolderEntry | FolderRef) => !('itemType' in item) || item.itemType === 'folder';
@@ -564,8 +580,8 @@ function folderList() {
     return `<div class="drive-row ${root?'folder-reference-row':''}">
       ${!root && !folder(item) && supported.test(item.name)?`<input type="checkbox" class="pack-select" data-id="${id}" aria-label="加入上下文包：${name}" ${item.cloudPolicy!=='cloud_allowed'||!id?'disabled title="仅支持已索引且允许云端的文件"':'title="加入上下文包"'}>`:''}
       <button class="drive-item metadata-target ${root?'folder-ref-button':folder(item)?'drive-folder':'preview-file'}" data-folder-id="${id}" data-target-type="${root?'folder':'item'}" data-target-id="${id}" data-note="${escapeHtml(item.note)}" data-tags="${escapeHtml(JSON.stringify(item.tags))}" data-cloud-policy="${item.cloudPolicy}" data-name="${name}" data-path="${escapeHtml(item.path ?? item.displayPath)}" title="${escapeHtml(item.displayPath)}">
-        <span class="drive-name"><i class="${folder(item)?'directory':''}">${folder(item)?icons.folder:icons.file}</i><span><b>${name}</b>${root || detail ? `<small>${escapeHtml(root?item.displayPath:detail)}</small>`:''}</span></span>
-        <span>${fileType(item)}</span><span class="policy">${policy}</span>
+        <span class="drive-name"><i class="${folder(item)?'directory':''}">${folder(item)?libraryFolder:fileArt(fileType(item))}</i><span><b>${name}</b>${root || detail ? `<small>${escapeHtml(root?item.displayPath:detail)}</small>`:''}</span></span>
+        <span>${fileType(item)}</span><span class="policy" data-access="${item.cloudPolicy}">${policy}</span>
       </button>
       ${root?`<button class="drive-tool" data-refresh-folder-id="${id}" title="刷新索引：${name}">${refreshIcon}<span class="sr-text">刷新：${name}</span></button>`:''}
       <button class="drive-tool more" aria-label="更多操作：${name}" title="备注、标签和权限">•••</button></div>`;
@@ -575,7 +591,7 @@ function workspacePanel() {
   if (activeView !== 'workspace') return '';
   const inside = route.length > 0;
   const sort = (key:typeof sortBy,label:string) => `<button data-sort="${key}">${label}${sortBy===key?ascending?' ↑':' ↓':''}</button>`;
-  return `<section class="drive" data-testid="folder-browser">
+  return `<section class="drive ${tiles?'tiles':''}" data-testid="folder-browser">
     <div class="drive-bar">
       <button id="go-back" title="后退 (Alt+←)" ${past.length?'':'disabled'}>${glyph('M20 12H4m7-7-7 7 7 7')}</button>
       <button id="go-forward" title="前进 (Alt+→)" ${future.length?'':'disabled'}>${glyph('M4 12h16m-7-7 7 7-7 7')}</button>
@@ -583,6 +599,10 @@ function workspacePanel() {
       <div class="crumbs">${['我的资料',...route.map(step=>step.name)].map((name,i)=>`<button data-depth="${i}" title="${escapeHtml(name)}" ${i===route.length?'aria-current="page"':''}>${escapeHtml(name)}</button>`).join('<span>›</span>')}</div>
       <button id="refresh" title="刷新 (F5)">${refreshIcon}</button>
       <input type="search" id="library-filter" aria-label="筛选当前目录" placeholder="筛选当前目录   Ctrl+F" value="${escapeHtml(libraryQuery)}">
+      <div class="layout-switch" role="group" aria-label="文件显示方式">
+        <button data-layout="tiles" aria-pressed="${tiles}" title="图标视图" aria-label="图标视图">${glyph('M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z')}</button>
+        <button data-layout="list" aria-pressed="${!tiles}" title="列表视图" aria-label="列表视图">${glyph('M4 5h1m4 0h11M4 12h1m4 0h11M4 19h1m4 0h11')}</button>
+      </div>
     </div>
     ${inside?`<div class="drive-location"><span>${escapeHtml(displayPath(route[route.length-1].path))}</span><button class="quiet" id="pack-build" disabled>整理上下文</button><button class="quiet" id="drive-reveal">在资源管理器中打开</button></div>`:''}
     ${inside || folderRefs.length?`<div class="drive-head">${sort('name','名称')}${sort('type',inside?'类型':'索引状态')}<span class="policy">云端权限</span></div>
@@ -669,7 +689,7 @@ function render() {
   const expanded = [...app.querySelectorAll<HTMLDetailsElement>('details[open]')]
     .filter(item => item.matches('.filter-options, .advanced-search, .destination, .assistant-details > details'))
     .map(item => item.className || 'privacy-tools');
-  app.innerHTML = `<aside class="sidebar"><div class="brand">${folderArt}<span>资料终端</span></div><nav><button class="nav ${activeView === 'workspace' ? 'active' : ''}" data-testid="nav-workspace" data-view="workspace">${icons.folder}<span>资料空间</span></button><button class="nav ${activeView === 'search' ? 'active' : ''}" data-testid="nav-search" data-view="search">${icons.search}<span>本地搜索</span></button><button class="nav ${activeView === 'assistant' ? 'active' : ''}" data-testid="nav-assistant" data-view="assistant">${icons.spark}<span>AI 协作台</span></button><button class="nav ${activeView === 'tasks' ? 'active' : ''}" data-testid="nav-tasks" data-view="tasks">${glyph('M9 6h11M9 12h11M9 18h11M3 6l1 1 2-2M3 12l1 1 2-2M3 18l1 1 2-2')}<span>后台任务</span></button><button class="nav ${activeView === 'diagnostics' ? 'active' : ''}" data-testid="nav-diagnostics" data-view="diagnostics">${icons.file}<span>索引诊断</span></button></nav>${activeView === 'assistant' ? historyRail() : ''}<div class="sidebar-bottom"><button class="nav ${activeView === 'settings' ? 'active' : ''}" data-testid="nav-settings" data-view="settings">${icons.settings}<span>设置</span></button><button class="nav ${activeView === 'about' ? 'active' : ''}" data-testid="nav-about" data-view="about">${icons.info}<span>关于</span></button><div class="sidebar-foot"><span class="online-dot"></span><span>本地资料库</span></div></div></aside><main><header class="topbar"><button id="toggle-rail" aria-expanded="${!app.classList.contains('compact')}" aria-label="切换侧栏" title="切换侧栏">${glyph('M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1M9 4v16')}</button><div><strong>${page.title}</strong><span>${page.subtitle}</span></div><button id="quick-open" aria-keyshortcuts="Control+k">${icons.search}快速打开 <kbd>Ctrl K</kbd></button>${activeView==='workspace'||activeView==='assistant'?`<button class="import" id="import-folder">${icons.folder} 接入文件夹</button>`:''}</header><section class="canvas">${page.content}${error ? `<div class="error">${escapeHtml(error)}</div>` : ''}</section></main>${rightInspector()}${menu}${editor}`;
+  app.innerHTML = `<aside class="sidebar"><div class="brand">${folderArt}<span>资料终端</span></div><nav><button class="nav ${activeView === 'workspace' ? 'active' : ''}" data-testid="nav-workspace" data-view="workspace">${icons.folder}<span>资料空间</span></button><button class="nav ${activeView === 'search' ? 'active' : ''}" data-testid="nav-search" data-view="search">${icons.search}<span>本地搜索</span></button><button class="nav ${activeView === 'assistant' ? 'active' : ''}" data-testid="nav-assistant" data-view="assistant">${icons.spark}<span>AI 协作台</span></button><button class="nav ${activeView === 'tasks' ? 'active' : ''}" data-testid="nav-tasks" data-view="tasks">${glyph('M9 6h11M9 12h11M9 18h11M3 6l1 1 2-2M3 12l1 1 2-2M3 18l1 1 2-2')}<span>后台任务</span></button><button class="nav ${activeView === 'diagnostics' ? 'active' : ''}" data-testid="nav-diagnostics" data-view="diagnostics">${icons.file}<span>索引诊断</span></button></nav>${activeView === 'assistant' ? historyRail() : folderRail()}<div class="sidebar-bottom"><button class="nav ${activeView === 'settings' ? 'active' : ''}" data-testid="nav-settings" data-view="settings">${icons.settings}<span>设置</span></button><button class="nav ${activeView === 'about' ? 'active' : ''}" data-testid="nav-about" data-view="about">${icons.info}<span>关于</span></button><div class="sidebar-foot"><span class="online-dot"></span><span>本地资料库</span></div></div></aside><main><header class="topbar"><button id="toggle-rail" aria-expanded="${!app.classList.contains('compact')}" aria-label="切换侧栏" title="切换侧栏">${glyph('M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1M9 4v16')}</button><div><strong>${page.title}</strong><span>${page.subtitle}</span></div><button id="quick-open" aria-keyshortcuts="Control+k">${icons.search}快速打开 <kbd>Ctrl K</kbd></button>${activeView==='workspace'||activeView==='assistant'?`<button class="import" id="import-folder">${icons.folder} 接入文件夹</button>`:''}</header><section class="canvas">${page.content}${error ? `<div class="error">${escapeHtml(error)}</div>` : ''}</section></main>${rightInspector()}${menu}${editor}`;
   for (const item of app.querySelectorAll<HTMLDetailsElement>('.filter-options, .advanced-search, .destination, .assistant-details > details')) {
     if (expanded.includes(item.className || 'privacy-tools')) item.open = true;
   }
@@ -828,6 +848,13 @@ function wireDrive() {
   const on = (selector:string,run:()=>void) => document.querySelector(selector)?.addEventListener('click',run);
   on('#go-back',()=>visit(past[past.length-1],'back'));
   on('#go-forward',()=>visit(future[future.length-1],'forward'));
+  document.querySelectorAll<HTMLElement>('[data-root]').forEach(button=>button.onclick=()=>openFolder(button.dataset.root!));
+  document.querySelectorAll<HTMLElement>('[data-layout]').forEach(button=>button.onclick=()=>{
+    tiles = button.dataset.layout==='tiles';
+    localStorage.setItem('file-terminal.layout', button.dataset.layout!);
+    document.querySelector('.drive')?.classList.toggle('tiles',tiles);
+    document.querySelectorAll('[data-layout]').forEach(item=>item.setAttribute('aria-pressed',String(item===button)));
+  });
   on('#go-up',()=>visit(route.slice(0,-1)));
   on('#refresh',()=>route.length?visit(route,'refresh'):refreshStatus().catch(showTaskError));
   on('#drive-reveal',()=>invoke('reveal_in_explorer',{path:route[route.length-1].path}).catch(showTaskError));
@@ -1452,8 +1479,14 @@ document.addEventListener('keydown', event => {
     if (action) { event.preventDefault(); document.getElementById(action)?.click(); return; }
     const rows = [...document.querySelectorAll<HTMLElement>('.drive-row:not([hidden]) .drive-item')];
     const current = rows.indexOf(document.activeElement as HTMLElement);
-    if ((current>=0 || document.activeElement===field) && ['ArrowDown','ArrowUp'].includes(event.key)) {
-      event.preventDefault(); rows[Math.max(0,current+(event.key==='ArrowDown'?1:-1))]?.focus(); return;
+    const vertical = event.key==='ArrowDown' || event.key==='ArrowUp';
+    const horizontal = tiles && current>=0 && (event.key==='ArrowLeft' || event.key==='ArrowRight');
+    if (horizontal || (vertical && (current>=0 || document.activeElement===field))) {
+      event.preventDefault();
+      const columns = tiles && vertical && current>=0
+        ? getComputedStyle(rows[current].closest('.drive-list')!).gridTemplateColumns.split(' ').length : 1;
+      const next = current + (['ArrowDown','ArrowRight'].includes(event.key)?columns:-columns);
+      rows[Math.max(0,Math.min(next,rows.length-1))]?.focus(); return;
     }
   }
   if (event.ctrlKey && event.key.toLowerCase()==='k' && !event.isComposing) {
