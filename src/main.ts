@@ -1,3 +1,5 @@
+import { openPack, supported, type Source } from './pack';
+import './pack.css';
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { listen } from '@tauri-apps/api/event';
@@ -525,6 +527,7 @@ function folderList() {
     const detail = [item.note,...item.tags].filter(Boolean).join(' · ');
     const policy = {inherit:'继承上级',local_only:'仅本机', ask_each_time:'每次询问', cloud_allowed:'允许云端'}[item.cloudPolicy];
     return `<div class="drive-row ${root?'folder-reference-row':''}">
+      ${!root && !folder(item) && supported.test(item.name)?`<input type="checkbox" class="pack-select" data-id="${id}" aria-label="加入上下文包：${name}" ${item.cloudPolicy!=='cloud_allowed'||!id?'disabled title="仅支持已索引且允许云端的文件"':'title="加入上下文包"'}>`:''}
       <button class="drive-item metadata-target ${root?'folder-ref-button':folder(item)?'drive-folder':'preview-file'}" data-folder-id="${id}" data-target-type="${root?'folder':'item'}" data-target-id="${id}" data-note="${escapeHtml(item.note)}" data-tags="${escapeHtml(JSON.stringify(item.tags))}" data-cloud-policy="${item.cloudPolicy}" data-name="${name}" data-path="${escapeHtml(item.path ?? item.displayPath)}" title="${escapeHtml(item.displayPath)}">
         <span class="drive-name"><i class="${folder(item)?'directory':''}">${folder(item)?icons.folder:icons.file}</i><span><b>${name}</b>${root || detail ? `<small>${escapeHtml(root?item.displayPath:detail)}</small>`:''}</span></span>
         <span>${fileType(item)}</span><span class="policy">${policy}</span>
@@ -546,11 +549,11 @@ function workspacePanel() {
       <button id="refresh" title="刷新 (F5)">${refreshIcon}</button>
       <input type="search" id="library-filter" aria-label="筛选当前目录" placeholder="筛选当前目录   Ctrl+F" value="${escapeHtml(libraryQuery)}">
     </div>
-    ${inside?`<div class="drive-location"><span>${escapeHtml(displayPath(route[route.length-1].path))}</span><button class="quiet" id="drive-reveal">在资源管理器中打开</button></div>`:''}
+    ${inside?`<div class="drive-location"><span>${escapeHtml(displayPath(route[route.length-1].path))}</span><button class="quiet" id="pack-build" disabled>整理上下文</button><button class="quiet" id="drive-reveal">在资源管理器中打开</button></div>`:''}
     ${inside || folderRefs.length?`<div class="drive-head">${sort('name','名称')}${sort('type',inside?'类型':'索引状态')}<span class="policy">云端权限</span></div>
     <div class="imported-folders drive-list">${folderList()}</div><p id="library-empty" hidden>${inside&&!children.length?'此文件夹为空':'没有匹配的项目'}</p>`:
     `<div class="drive-empty">${folderArt}<h2>从一个文件夹开始</h2><p>拖入文件夹，或从电脑中选择文件夹建立索引。原文件保留在原位置。</p><button class="primary" id="choose-folder">选择本机文件夹</button></div>`}
-    <footer id="file-upload-drop"><span id="drive-count"></span><span>拖入文件到这里，保存本机副本</span><button class="quiet" data-import-files>${icons.upload} 导入文件</button></footer>
+    <footer id="file-upload-drop"><span id="drive-count"></span><button class="quiet" id="pack-try">体验上下文包</button><span>拖入文件到这里，保存本机副本</span><button class="quiet" data-import-files>${icons.upload} 导入文件</button></footer>
   </section>`;
 }
 
@@ -701,7 +704,7 @@ async function startFreshDatabase() {
 }
 async function loadFolderRefs() { folderRefs = await invoke<FolderRef[]>('list_folder_refs'); }
 function changePage(view: View) {
-  navigationId++; previewId++; preview = null; activeView = view;
+  selection.clear(); navigationId++; previewId++; preview = null; activeView = view;
   activeFolder = null; browserHistory = []; folderEntries = []; browserPath = null;
   window.scrollTo(0,0);
 }
@@ -720,13 +723,60 @@ async function visit(next:LocationStep[], direction:'new'|'back'|'forward'|'refr
       else { past.push(route); if (direction === 'forward') future.pop(); else future=[]; }
       libraryQuery = '';
     }
-    route = next; children = items; previewId++; preview = null; error = ''; render();
+    selection.clear(); route = next; children = items; previewId++; preview = null; error = ''; render();
     document.querySelector<HTMLElement>('.drive-item')?.focus({preventScroll:true});
   } catch(reason) {
     if(request===navigationId) { error = `无法打开文件夹：${String(reason)}`; render(); }
   }
 }
+const selection = new Set<string>();
+async function buildContext() {
+  const request = navigationId;
+  const ids = [...selection];
+  const target = route[route.length-1];
+  if (!target || !ids.length) return;
+  const sources:Source[]=[];
+  const eligible = async()=>{
+    const entries=await invoke<FolderEntry[]>('list_folder_children',{folderId:target.id,path:target.path});
+    return ids.map(id=>{
+      const item=entries.find(e=>e.id===id && e.itemType==='file' && e.cloudPolicy==='cloud_allowed' && supported.test(e.name));
+      if (!item) throw new Error('文件或权限已变化，请刷新目录并重新选择。');
+      return item;
+    });
+  };
+  try {
+    const entries = await eligible();
+    for (const item of entries) {
+      if(request!==navigationId) return;
+      const result=await invoke<FilePreview>('preview_file',{path:item.path});
+      if(result.kind!=='text'||result.truncated||!result.content.trim()) throw new Error(`${item.name} 无可用正文或超过 1 MB`);
+      sources.push({name:item.name,text:result.content});
+    }
+    const checked=await eligible();
+    if(request!==navigationId) return;
+    if(checked.some((entry,i)=>entry.path!==entries[i].path)) throw new Error('文件已移动，请刷新后重试。');
+    openPack(sources);
+  } catch(reason) { if(request===navigationId) notifyImport(String(reason)); }
+}
 function wireDrive() {
+  const build=document.querySelector<HTMLButtonElement>('#pack-build');
+  const sync=()=>{
+    if (!build) return;
+    build.disabled=!selection.size;
+    build.textContent=selection.size?`整理上下文 (${selection.size})`:'整理上下文';
+  };
+  document.querySelectorAll<HTMLInputElement>('.pack-select').forEach(box=>{
+    const id=box.dataset.id!;
+    box.checked=selection.has(id);
+    box.onchange=()=>{
+      if(box.checked && selection.size>=20){box.checked=false;notifyImport('最多选择 20 份文件');return;}
+      if(box.checked)selection.add(id);else selection.delete(id);
+      sync();
+    };
+  });
+  sync();
+  if(build)build.onclick=async()=>{build.disabled=true;await buildContext();sync()};
+  document.getElementById('pack-try')?.addEventListener('click',()=>openPack([]));
   const on = (selector:string,run:()=>void) => document.querySelector(selector)?.addEventListener('click',run);
   on('#go-back',()=>visit(past[past.length-1],'back'));
   on('#go-forward',()=>visit(future[future.length-1],'forward'));

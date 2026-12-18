@@ -1,0 +1,40 @@
+#pack { --accent:#344cc5; --line:#dce2e8; width:min(1080px,94vw); height:min(750px,92vh); max-width:none; max-height:none; margin:auto; padding:0; background:#fff; color:#17253b; border:none; border-radius:16px; box-shadow:0 25px 90px #0c213333; font:15px/1.6 'Segoe UI','Microsoft YaHei UI',sans-serif; }
+#pack::backdrop { background:#18213560; }
+#pack *,#pack { box-sizing:border-box; }
+#pack :is(button,textarea) { color:inherit; font:inherit; border:1px solid var(--line); background:white; border-radius:8px; padding:7px 13px; }
+#pack button { cursor:pointer; font-size:14px; }
+#pack button:hover { background:#eaf0fe; color:var(--accent); }
+#pack button:disabled { opacity:.5; cursor:default; }
+#pack :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+#pack :is(header,footer,.pack-line,[data-files]>div) { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+#pack header { padding:0 28px; height:75px; border-bottom:1px solid var(--line); font-size:19px; }
+#pack strong { display:flex; gap:14px; align-items:center; }
+#pack strong span { color:#a8b3bf; font-weight:400; }
+#pack i { color:white; background:var(--accent); width:34px; text-align:center; border-radius:9px; font:700 28px/34px 'Segoe UI'; }
+#pack .pack-grid { display:grid; height:calc(100% - 75px); grid-template-columns:36% 1fr; }
+#pack section { padding:28px; min-height:0; min-width:0; overflow:auto; }
+#pack .pack-controls { background:#f6f8fb; border-right:1px solid var(--line); }
+#pack label { display:block; font-weight:600; margin-bottom:10px; }
+#pack textarea { width:100%; padding:12px; resize:vertical; min-height:110px; margin:0 0 22px; }
+#pack :is([data-clear],[data-sample],[data-files] button) { padding:4px; background:none; border:none; color:var(--accent); }
+#pack [data-files] { margin:10px 0 14px; color:#58687d; font-size:13px; }
+#pack [data-files]>div { padding:8px 0; border-bottom:1px solid var(--line); }
+#pack [data-files] span { margin-right:auto; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#1b2c48; font-size:15px; }
+#pack [data-files] button { font-size:19px; padding:0 6px; color:#58687d; }
+#pack [data-add] { margin-right:14px; }
+#pack p,#pack output { font:14px/1.7 'Segoe UI','Microsoft YaHei UI',sans-serif; color:#57657b; }
+#pack p { margin:22px 0 0; }
+#pack .pack-review { display:flex; flex-direction:column; gap:16px; }
+#pack [data-masked] { font-size:13px; font-weight:600; color:#146854; background:#e1f6ee; border-radius:6px; padding:4px 10px; }
+#pack pre { min-height:0; flex:1; margin:0; padding:16px 0; border-block:1px solid var(--line); white-space:pre-wrap; overflow-wrap:anywhere; overflow:auto; font:15px/1.65 Consolas,'Microsoft YaHei UI',monospace; }
+#pack [data-copy] { padding:10px 20px; background:var(--accent); color:white; border:0; font-weight:600; }
+#pack [data-copy]:hover { background:#2039ae; }
+@media(max-width:760px){
+  #pack { width:100%; height:100%; border-radius:0; }
+  #pack .pack-grid { display:block; height:auto; }
+  #pack section,#pack header { padding:16px; }
+  #pack strong { font-size:15px; gap:6px; }
+  #pack i { display:none; }
+  #pack pre { flex:auto; max-height:55vh; }
+  #pack footer { flex-wrap:wrap; }
+}

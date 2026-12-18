@@ -1,0 +1,31 @@
+import {test,expect} from '@playwright/test';
+
+test('standalone file works offline, preserves drafts and never renders source HTML',async({page,context})=>{
+  await context.setOffline(true);
+  const requests=[];
+  page.on('request',request=>{if(/^https?:/.test(request.url()))requests.push(request.url())});
+  await page.goto(new URL('../../docs/context-pack.html#en',import.meta.url).href);
+  await expect(page.locator('[data-masked]')).toHaveText('2 masked');
+  const file=(name,text)=>({name,mimeType:'text/plain',buffer:Buffer.from(text)});
+  const pick=page.locator('input[type=file]');
+  await pick.setInputFiles([file('notes.md','<img src="https://example.org/">\n```\napi_key=secret123\nuser@example.org\n13812345678'),file('plan.txt','Review the roadmap')]);
+  const preview=page.locator('pre');
+  await expect(preview).toContainText('Review the roadmap');
+  await expect(preview).not.toContainText('brief.md');
+  await expect(preview).not.toContainText('secret123');
+  await expect(preview).not.toContainText('user@example.org');
+  await expect(preview).not.toContainText('13812345678');
+  await expect(preview).toContainText('````');
+  await expect(page.locator('img')).toHaveCount(0);
+  await page.locator('textarea').fill('Compare sources');
+  await page.locator('[data-language]').click();
+  await expect(preview).toContainText('Compare sources');
+  await expect(preview).toContainText('plan.txt');
+  await page.locator('[data-files] button').first().click();
+  await expect(preview).toContainText('[1] plan.txt');
+  await pick.setInputFiles(file('big.txt','x'.repeat(100001)));
+  await expect(page.locator('[data-copy]')).toBeDisabled();
+  await page.locator('[data-clear]').click();
+  await expect(preview).not.toContainText('plan.txt');
+  expect(requests).toEqual([]);
+});

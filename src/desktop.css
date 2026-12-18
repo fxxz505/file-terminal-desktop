@@ -222,3 +222,8 @@ body, #app { background:white; color:var(--ink); font:14px/1.55 'Segoe UI','Micr
 #app .inspector-preview .preview-body { flex:1; padding:18px; background:white; overflow:auto; }
 #app .inspector-preview pre { font:15px/1.9 'Consolas','Microsoft YaHei UI',sans-serif; padding:0; border:none; white-space:pre-wrap; overflow-wrap:anywhere; }
 #import-status { position:fixed; bottom:72px; left:50%; transform:translateX(-50%); z-index:120; padding:12px 20px; border-radius:10px; color:white; background:#212b41; box-shadow:0 4px 16px #19233122; pointer-events:none; }
+
+#app .drive-row .pack-select { flex:none; width:16px; height:16px; margin-left:8px; accent-color:var(--iris); }
+#app .drive-row:has(.pack-select:checked) { background:var(--tint); }
+.drive-location span { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#app #pack-build:enabled { background:var(--iris); color:white; }

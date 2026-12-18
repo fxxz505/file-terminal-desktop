@@ -310,3 +310,35 @@ test('folder selection imports immediately and late directory reads cannot reope
   await page.getByTestId('nav-workspace').click();
   await expect(page.locator('[aria-current=page]')).toHaveText('我的资料');
 });
+
+test('context pack checks policy again before showing the exact clipboard payload',async({page,context})=>{
+  await context.grantPermissions(['clipboard-read','clipboard-write']);
+  await page.evaluate(()=>{
+    const original=window.__TAURI_INTERNALS__.invoke;
+    const root={id:'root',name:'Docs',path:'D:/Docs',displayPath:'D:/Docs',itemCount:2,note:'',tags:[],cloudPolicy:'local_only'};
+    window.allowed=true;
+    window.__TAURI_INTERNALS__.invoke=async(command,args)=>{
+      if(command==='list_folder_refs')return [root];
+      if(command==='list_folder_children')return ['brief.md','private.txt'].map((name,i)=>({...root,id:name,itemType:'file',name,path:root.path+'/'+name,cloudPolicy:!i&&window.allowed?'cloud_allowed':'local_only'}));
+      if(command==='preview_file')return {kind:'text',content:'Ship Friday. Email lin@example.org'};
+      return original(command,args);
+    };
+  });
+  await page.locator('#refresh').click();
+  await page.locator('.folder-ref-button').click();
+  await expect(page.getByLabel('加入上下文包：private.txt')).toBeDisabled();
+  await page.getByLabel('加入上下文包：brief.md').check();
+  await page.evaluate(()=>{window.allowed=false});
+  await page.locator('#pack-build').click();
+  await expect(page.locator('#import-status')).toContainText('权限已变化');
+  await expect(page.locator('#pack')).toHaveCount(0);
+  await page.evaluate(()=>{window.allowed=true});
+  await page.locator('#pack-build').click();
+  await page.locator('#pack-goal').fill('Summarize');
+  await page.locator('[data-copy]').click();
+  await expect(page.locator('#pack output')).toContainText('已复制');
+  const text=await page.evaluate(()=>navigator.clipboard.readText());
+  expect(text.replaceAll('\r\n','\n')).toBe(await page.locator('#pack pre').textContent());
+  expect(text).toContain('Ship Friday. Email [REDACTED]');
+  expect(text).not.toContain('D:/Docs');
+});
