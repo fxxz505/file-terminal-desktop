@@ -363,3 +363,40 @@ test('context pack checks policy again before showing the exact clipboard payloa
   await expect(page.locator('.reviewed-files')).toHaveCount(0);
   await expect(page.locator('#assistant-model-choice')).toBeVisible();
 });
+
+for (const failed of [false,true]) test(`compare hybrid drafts without writing or resending (failure=${failed})`,async({page})=>{
+  await page.evaluate(failed=>{
+    const original=window.__TAURI_INTERNALS__.invoke;
+    const plan=answer=>({answer,files:[{pathHint:'index.html',content:`<h1>${answer}</h1>`,purpose:'首页'}],uncertainties:[]});
+    const run={id:'r',route:'cloud_needs_confirmation',status:'awaiting_confirmation',localCandidate:plan('本机草案'),requestPreview:'safe',sourceCount:1,restrictedSourceCount:0,redactionCount:0,reason:'确认',feedback:'等待确认',sourceCitations:[]};
+    window.calls=[];
+    window.__TAURI_INTERNALS__.invoke=async(command,args)=>{
+      window.calls.push(command);
+      if(command==='prepare_agent_run'||command==='open_task_card')return {...run};
+      if(command==='list_task_cards')return [{id:'r',question:'生成网页',updatedAt:'2026-01-01 00:00',status:run.status}];
+      if(command==='prepare_ai_output')return {workspaceId:'w',displayPath:'demo'};
+      if(command==='run_cloud_collaboration'){
+        if(failed){run.status='cloud_failed';throw Error('连接中断');}
+        run.status='awaiting_choice';run.cloudAdvice=plan('云端草案');return {...run};
+      }
+      if(command==='choose_candidate')return {...run,status:'awaiting_approval',localCandidate:null,cloudAdvice:args.local?run.localCandidate:run.cloudAdvice};
+      if(['ask_assistant','list_conversation_messages','list_agent_events'].includes(command))return [];
+      return original(command,args);
+    };
+  },failed);
+  await page.getByTestId('nav-assistant').click();
+  await page.locator('#question').fill('生成网页');
+  await page.locator('#assistant-model-choice').selectOption('hybrid');
+  await page.locator('#question').press('Control+Enter');
+  await page.locator('#cloud-confirm').click();
+  await expect(page.locator('[data-choose=local]')).toBeEnabled();
+  await page.locator('[data-history=tasks]').click();
+  await page.locator('[data-card=r]').click();
+  await expect(page.locator('#approve-agent-step')).toHaveCount(0);
+  await expect(page.locator('[data-choose=cloud]')).toHaveCount(failed?0:1);
+  if(!failed)await expect(page.locator('.compare-plans summary')).toHaveText(['index.html · 内容不同','index.html · 内容不同']);
+  await page.locator(failed?'[data-choose=local]':'[data-choose=cloud]').click();
+  await expect(page.locator('#approve-agent-step')).toBeEnabled();
+  await expect(page.locator('.candidate-files pre')).toHaveText(failed?'<h1>本机草案</h1>':'<h1>云端草案</h1>');
+  expect(await page.evaluate(()=>window.calls.filter(x=>/apply_|run_cloud_collaboration|approve_agent_step/.test(x)))).toEqual(['run_cloud_collaboration']);
+});

@@ -210,9 +210,46 @@ pub(super) fn open_task_card(
 ) -> Result<AgentRun, String> {
     let mut runs = state.prepared_runs.lock().map_err(|_| "任务被占用")?;
     let db = state.database.lock().map_err(|_| "数据库被占用")?;
-    let mut task=db.query_row("SELECT r.route,r.reason,r.provider_id,r.source_count,r.restricted_source_count,r.redaction_count,r.status,r.feedback,l.conversation_id,a.content FROM agent_runs r JOIN agent_links l ON r.id=l.run_id LEFT JOIN conversation_messages a ON a.id=l.answer_id AND a.conversation_id=l.conversation_id AND a.role='assistant' WHERE r.id=?1",[&input.run_id],|r|Ok(AgentRun{matches:vec![],id:input.run_id.clone(),route:r.get(0)?,reason:r.get(1)?,provider_id:r.get(2)?,source_count:r.get(3)?,restricted_source_count:r.get(4)?,redaction_count:r.get(5)?,status:r.get(6)?,feedback:r.get(7)?,conversation_id:r.get(8)?,advice:r.get(9)?,cloud_sent_automatically:false,source_citations:vec![],request_preview:String::new(),package_preview:String::new(),cloud_advice:None})).map_err(|_|"该任务已清理或不存在")?;
+    let mut task=db.query_row("SELECT r.route,r.reason,r.provider_id,r.source_count,r.restricted_source_count,r.redaction_count,r.status,r.feedback,l.conversation_id,a.content FROM agent_runs r JOIN agent_links l ON r.id=l.run_id LEFT JOIN conversation_messages a ON a.id=l.answer_id AND a.conversation_id=l.conversation_id AND a.role='assistant' WHERE r.id=?1",[&input.run_id],|r|Ok(AgentRun{local_candidate:None,matches:vec![],id:input.run_id.clone(),route:r.get(0)?,reason:r.get(1)?,provider_id:r.get(2)?,source_count:r.get(3)?,restricted_source_count:r.get(4)?,redaction_count:r.get(5)?,status:r.get(6)?,feedback:r.get(7)?,conversation_id:r.get(8)?,advice:r.get(9)?,cloud_sent_automatically:false,source_citations:vec![],request_preview:String::new(),package_preview:String::new(),cloud_advice:None})).map_err(|_|"该任务已清理或不存在")?;
     if let Some(current) = runs.get(&input.run_id) {
         return Ok(current.run.clone());
+    }
+    if matches!(
+        task.status.as_str(),
+        "awaiting_choice" | "cloud_failed" | "interrupted" | "review_failed"
+    ) {
+        if let Ok((_, text)) = candidate(&db, &task.id, true) {
+            task.local_candidate = Some(parse_cloud_advice(&text));
+            task.advice = if task.status == "awaiting_choice" {
+                candidate(&db, &task.id, false).ok().map(|(_, text)| text)
+            } else {
+                None
+            };
+            if task.advice.is_none() {
+                task.status = "interrupted".into();
+                task.feedback = "可继续采用本机方案。".into();
+            }
+            task.cloud_advice = task.advice.as_deref().map(parse_cloud_advice);
+            task.reason = "已恢复本机保存的方案，不会重新发送请求。".into();
+            task.route = "local".into();
+            runs.insert(
+                task.id.clone(),
+                PreparedCloudRun {
+                    run: task.clone(),
+                    stamp: String::new(),
+                    hybrid: true,
+                    wants_files: false,
+                    request_body: String::new(),
+                    local_request_body: String::new(),
+                    last_diagnostic: None,
+                    repair_attempts: 0,
+                },
+            );
+            return Ok(task);
+        }
+        if task.status == "awaiting_choice" {
+            return Err("方案记录不完整，请重新准备任务。".into());
+        }
     }
     task.route = "local".into();
     if task.reason == REVIEWED_REASON {
@@ -402,28 +439,7 @@ pub(super) fn use_local_draft(
     input: AgentRunIdInput,
     state: State<'_, AppState>,
 ) -> Result<AgentRun, String> {
-    let mut runs = state.prepared_runs.lock().map_err(|_| "任务被占用")?;
-    let p = runs.get_mut(&input.run_id).ok_or("任务不存在")?;
-    if p.run.status != "needs_cloud_assistance" || !p.hybrid {
-        return Err("没有可采用的本地草案".into());
-    }
-    let (status, _) = review(
-        p.run.advice.as_deref().unwrap_or_default(),
-        p.wants_files,
-        true,
-    );
-    if !matches!(status, "local_complete" | "awaiting_approval") {
-        return Err("本地草案未通过预检".into());
-    }
-    p.run.route = "local".into();
-    p.run.status = status.into();
-    p.run.reason = "已选择本地方案，不再调用云端。".into();
-    p.run.feedback = "本地草案已保留，未向云端发送请求。".into();
-    p.request_body.clear();
-    p.run.request_preview.clear();
-    p.run.provider_id = None;
-    update_agent_run_status(&input.run_id, status, &p.run.feedback, &state)?;
-    Ok(p.run.clone())
+    choose_candidate(input, true, state)
 }
 
 // Drain while the process runs: a full pipe must never block completion.
@@ -465,4 +481,97 @@ pub(super) fn task_workspace(
         path,
         is_app_workspace: row.get(2).map_err(|e| e.to_string())?,
     }))
+}
+
+fn candidate(db: &Connection, run_id: &str, local: bool) -> Result<(String, String), String> {
+    db.query_row("SELECT m.id,m.content FROM agent_links l JOIN conversation_messages m ON m.conversation_id=l.conversation_id AND m.id=CASE WHEN ?2 THEN l.local_answer_id ELSE l.answer_id END WHERE l.run_id=?1 AND m.source=?3 AND m.role='assistant'",params![run_id,local,if local {"local"} else {"cloud"}],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|"方案已被清理，请重新发起。".into())
+}
+
+fn selectable(phase: &str, local: bool) -> bool {
+    phase == "awaiting_choice"
+        || (local
+            && matches!(
+                phase,
+                "cloud_failed"
+                    | "review_failed"
+                    | "interrupted"
+                    | "awaiting_confirmation"
+                    | "needs_cloud_assistance"
+            ))
+}
+
+#[tauri::command]
+pub(super) fn choose_candidate(
+    input: AgentRunIdInput,
+    local: bool,
+    state: State<'_, AppState>,
+) -> Result<AgentRun, String> {
+    let mut runs = state.prepared_runs.lock().map_err(|_| "任务被占用")?;
+    let p = runs.get_mut(&input.run_id).ok_or("任务已失效")?;
+    if !p.hybrid || p.run.local_candidate.is_none() || !selectable(&p.run.status, local) {
+        return Err("当前任务不能更换方案。".into());
+    }
+    let mut db = state.database.lock().map_err(|_| "数据库被占用")?;
+    let tx = db.transaction().map_err(|e| e.to_string())?;
+    let (id, text) = candidate(&tx, &input.run_id, local)?;
+    let (status, _) = review(&text, p.wants_files, local);
+    if !matches!(
+        status,
+        "local_complete" | "cloud_complete" | "awaiting_approval"
+    ) {
+        return Err("所选方案未通过预检。".into());
+    }
+    let label = if local {
+        "已采用本机方案"
+    } else {
+        "已采用云端方案"
+    };
+    let feedback = if status == "awaiting_approval" {
+        format!("{label}，请核对文件并批准写入。")
+    } else {
+        format!("{label}，无需写入文件。")
+    };
+    tx.execute(
+        "UPDATE agent_links SET answer_id=?1,local_answer_id=NULL WHERE run_id=?2",
+        params![id, input.run_id],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.execute("UPDATE agent_runs SET status=?1,feedback=?2,reason=?3,route='local',updated_at=datetime('now') WHERE id=?4",params![status,feedback,label,input.run_id]).map_err(|e|e.to_string())?;
+    tx.execute("INSERT INTO agent_events (id,run_id,status,message,created_at) VALUES (?1,?2,?3,?4,datetime('now'))",params![Uuid::new_v4().to_string(),input.run_id,status,feedback]).map_err(|e|e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    p.run.status = status.into();
+    p.run.reason = label.into();
+    p.run.feedback = feedback;
+    p.run.route = "local".into();
+    p.run.local_candidate = None;
+    p.run.cloud_advice = Some(parse_cloud_advice(&text));
+    p.run.advice = Some(text);
+    p.run.request_preview.clear();
+    p.request_body.clear();
+    p.local_request_body.clear();
+    p.hybrid = false;
+    Ok(p.run.clone())
+}
+
+#[test]
+fn candidate_is_scoped_and_failures_only_allow_local() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE agent_links(run_id,conversation_id,answer_id,local_answer_id);
+ CREATE TABLE conversation_messages(id,conversation_id,role,source,content);
+ INSERT INTO agent_links VALUES('r','c','a','b');
+ INSERT INTO conversation_messages VALUES('a','c','assistant','cloud','remote'),('b','c','assistant','local','draft');").unwrap();
+    assert_eq!(candidate(&db, "r", true).unwrap().1, "draft");
+    assert_eq!(candidate(&db, "r", false).unwrap().1, "remote");
+    db.execute_batch("UPDATE conversation_messages SET conversation_id='other' WHERE id='a'; UPDATE conversation_messages SET source='cloud' WHERE id='b';").unwrap();
+    assert!(candidate(&db, "r", false).is_err());
+    assert!(candidate(&db, "r", true).is_err());
+    for phase in ["cloud_failed", "review_failed", "interrupted"] {
+        assert!(selectable(phase, true));
+        assert!(!selectable(phase, false));
+    }
+    for local in [true, false] {
+        assert!(selectable("awaiting_choice", local));
+        assert!(!selectable("approved", local));
+        assert!(!selectable("running_cloud", local));
+    }
 }

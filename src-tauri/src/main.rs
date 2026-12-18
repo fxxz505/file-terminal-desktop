@@ -853,6 +853,7 @@ struct AgentRunRequest {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AgentRun {
+    local_candidate: Option<CloudAdvice>,
     matches: Vec<IndexItem>,
     id: String,
     route: String,
@@ -2108,6 +2109,7 @@ fn initialize_database(connection: &Connection) -> Result<(), String> {
         "cloud_policy",
         "TEXT NOT NULL DEFAULT 'local_only'",
     )?;
+    ensure_column(connection, "agent_links", "local_answer_id", "TEXT")?;
     ensure_column(connection, "index_items", "source_size", "INTEGER")?;
     ensure_column(connection, "index_items", "source_modified_ms", "INTEGER")?;
     ensure_column(connection, "index_items", "source_sha256", "TEXT")?;
@@ -3852,6 +3854,12 @@ async fn run_local_agent_task(
         advice
     };
     let mut prepared = prepared;
+    if prepared.hybrid
+        && prepared.run.route != "local"
+        && matches!(status, "local_complete" | "awaiting_approval")
+    {
+        prepared.run.local_candidate = Some(parse_cloud_advice(&advice));
+    }
     if (prepared.hybrid || status == "needs_cloud_assistance") && prepared.run.route != "local" {
         let mut payload: serde_json::Value =
             serde_json::from_str(&prepared.request_body).map_err(|e| e.to_string())?;
@@ -3881,6 +3889,14 @@ async fn run_local_agent_task(
             &state,
         )?;
         link_answer(&state, &run_id, &msg)?;
+        if run.local_candidate.is_some() && msg.source == "local" {
+            let db = state.database.lock().map_err(|_| "数据库被占用")?;
+            db.execute(
+                "UPDATE agent_links SET local_answer_id=?1 WHERE run_id=?2",
+                params![msg.id, run_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
     }
     runs.insert(
         run.id.clone(),
@@ -5579,7 +5595,11 @@ fn apply_agent_advice_inner(
             return Err("工作区与原批准位置不同，请重新审阅。".into());
         }
     }
-    if !approved && !(allow_low_risk_auto_apply && prepared.run.status == "awaiting_approval") {
+    if !approved
+        && !(allow_low_risk_auto_apply
+            && (!prepared.local_request_body.is_empty() || !prepared.request_body.is_empty())
+            && prepared.run.status == "awaiting_approval")
+    {
         return Err("写入建议前必须明确批准该受控步骤。".to_string());
     }
     let advice = prepared
@@ -7382,6 +7402,9 @@ fn retry_agent_run(input: AgentRunIdInput, state: State<'_, AppState>) -> Result
     ) {
         return Err("任务仍在运行".into());
     }
+    if run.run.status == "awaiting_choice" {
+        return Err("请先处理待选方案。".into());
+    }
     run.run.advice = None;
     run.run.cloud_advice = None;
     run.run.status = if run.run.route == "cloud_needs_confirmation" {
@@ -7819,6 +7842,7 @@ fn prepare_agent_run(
         }
     }
     let run = AgentRun {
+        local_candidate: None,
         matches: sources.clone(),
         id: Uuid::new_v4().to_string(),
         route: route.into(),
@@ -8049,6 +8073,16 @@ async fn send_cloud(run_id: String, state: State<'_, AppState>) -> Result<AgentR
     let cloud_advice = parse_cloud_advice(&safe_answer);
     let mut run = prepared.run;
     let (status, feedback) = review(&safe_answer, prepared.wants_files, false);
+    let (status, feedback) = if run.local_candidate.is_some()
+        && matches!(status, "cloud_complete" | "awaiting_approval")
+    {
+        (
+            "awaiting_choice",
+            "两份方案均已就绪。选定一份继续，文件写入仍需批准。",
+        )
+    } else {
+        (status, feedback)
+    };
     run.status = status.into();
     run.feedback = feedback.into();
     run.advice = Some(safe_answer.clone());
@@ -9448,6 +9482,7 @@ fn main() {
             save_agent_preferences,
             coordination::task_workspace,
             coordination::use_local_draft,
+            coordination::choose_candidate,
             coordination::list_task_cards,
             coordination::open_task_card,
             prepare_agent_run,

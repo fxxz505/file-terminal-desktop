@@ -241,3 +241,9 @@ body, #app { background:white; color:var(--ink); font:14px/1.55 'Segoe UI','Micr
 #app .assistant-shell:not(.fresh):has(.reviewed-files) .composer { position:static; }
 #pack [data-handoff] { margin-left:auto; color:#344cc5; font-weight:600; }
 #pack footer:has([data-handoff]) { flex-wrap:wrap; }
+
+.compare-plans {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr));gap:12px;margin:12px 0}
+.compare-plans article {display:flex;flex-direction:column;min-width:0;padding:16px;border:1px solid #d7e0dd;border-radius:12px;background:#fff;overflow-wrap:anywhere}
+.compare-plans summary {cursor:pointer;padding:6px 0;color:#245c50}
+.compare-plans article pre {white-space:pre-wrap;max-height:220px;overflow:auto}
+.compare-plans article button {align-self:flex-start;margin-top:14px;color:#135947;background:#e6f4ef}
