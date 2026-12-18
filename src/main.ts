@@ -389,6 +389,7 @@ let taskMode = false;
 let shareHistory = false;
 // Drafts never leave this webview. Consent to share history is not a draft field.
 type Attachment = Source & {excerpt:string};
+const crewOptions=new WeakMap<Attachment[],{time:string;parallel:boolean}>();
 const attachments = new Map<string|null,Attachment[]>();
 function attachmentList(files:Attachment[]) {
   return `<section class="reviewed-files" aria-label="本次资料">
@@ -522,7 +523,7 @@ function assistantPanel() {
           <button ${isWorking ? 'disabled' : ''} type="submit" title="发送 (Ctrl + Enter)" aria-label="${taskButtonLabel}">${icons.arrow}</button>
         </div>${taskStatus}
       </form>
-      ${attached?`<div class="crew-launch"><div><b>本机后台协作</b><small>${status.modelInstalled&&status.runtimeInstalled?'并行整理摘录 → 撰写草稿 → 复核修订':'未配置模型 · 仅并行整理来源摘录'} · 不外发</small></div><button class="primary" id="start-crew" ${isWorking?'disabled':''}>后台协作</button></div>`:''}
+      ${attached?`<div class="crew-launch"><div><b>本机后台协作</b><small>${status.modelInstalled&&status.runtimeInstalled?'并行整理摘录 → 撰写草稿 → 复核修订':'未配置模型 · 仅并行整理来源摘录'} · 不外发</small><label><input type="checkbox" id="crew-parallel"> 双路研究 · 用逗号分隔问题（占用更多内存）</label><label>预约启动 <input id="crew-due" type="datetime-local" aria-label="预约启动时间"> 留空立即排队</label></div><button class="primary" id="start-crew" ${isWorking?'disabled':''}>后台协作</button></div>`:''}
       ${fresh && !attached ? prompts+`<button class="quiet" data-view="tasks">查看后台协作与报告 →</button>` : ''}
       <details ${attached?'hidden':''} class="destination" ${aiOutputTarget || aiOutputFolder ? 'open' : ''}><summary>AI 写入位置</summary>
         <section class="ai-output ai-output-primary"><div><span>${outputText}</span></div><button class="quiet" id="choose-ai-output">选择文件夹</button><button class="quiet" id="create-ai-workspace">新建工作区</button>${workspaceActions}</section>
@@ -643,7 +644,7 @@ function render() {
   }
   const focused = document.activeElement;
   const cursor = (focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement) &&
-    ['question','library-filter','history-filter','search-question','search-filter'].includes(focused.id)
+    ['question','crew-edit','library-filter','history-filter','search-question','search-filter'].includes(focused.id)
     ? { id:focused.id, start:focused.selectionStart, end:focused.selectionEnd, scroll:focused.scrollTop } : null;
   const listScroll = app.querySelector('.assistant-history-list')?.scrollTop;
   const pages: Record<View, { title: string; subtitle: string; content: string }> = {
@@ -1459,16 +1460,30 @@ document.addEventListener('keydown', event => {
 watchCrew(render);
 let dispatching=false;
 function bind() {
+  const reviewedFiles=attachments.get(activeConversationId);
+  const dueField=document.querySelector<HTMLInputElement>('#crew-due');
+  const dualField=document.querySelector<HTMLInputElement>('#crew-parallel');
+  if(reviewedFiles&&dueField&&dualField){
+    const options=crewOptions.get(reviewedFiles);
+    dueField.value=options?.time??'';
+    dualField.checked=options?.parallel??false;
+    dueField.oninput=dualField.onchange=()=>{dueField.setCustomValidity('');crewOptions.set(reviewedFiles,{time:dueField.value,parallel:dualField.checked});};
+  }
   bindCrew(render,reason=>{error=String(reason);render();});
   document.querySelector<HTMLButtonElement>('#start-crew')?.addEventListener('click',async()=>{
     const field=document.querySelector<HTMLTextAreaElement>('#question')!;
+    const schedule=document.querySelector<HTMLInputElement>('#crew-due')!;
+    const due=schedule.value?Math.floor(new Date(schedule.value).getTime()/1000):null;
+    schedule.setCustomValidity(due!==null&&!(due*1000>Date.now())?'请选择将来的时间':'');
+    if(!schedule.reportValidity())return;
+    const parallel=document.querySelector<HTMLInputElement>('#crew-parallel')?.checked??false;
     const goal=field.value.trim(),files=attachments.get(activeConversationId);
     if(!goal){field.focus();field.setCustomValidity('请先填写协作目标');field.reportValidity();field.oninput=()=>field.setCustomValidity('');return;}
     if(!files||dispatching||isWorking)return;
     dispatching=true;error='';
     try{
-      const id=await invoke<string>('enqueue_crew',{goal,files});
-      changePage('tasks');render();await refreshCrew(render,id);await refreshBackgroundTasks();
+      const id=await invoke<string>('enqueue_crew',{goal,files,parallel,due});
+      crewOptions.delete(files);changePage('tasks');render();await refreshCrew(render,id);await refreshBackgroundTasks();
     }catch(reason){error=String(reason);render();}finally{dispatching=false;}
   });
   document.querySelector('#quick-open')?.addEventListener('click',openLauncher);

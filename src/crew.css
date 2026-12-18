@@ -17,3 +17,12 @@
 .crew-report{max-height:45vh;overflow:auto;line-height:1.8;font-size:15px;user-select:text}.crew-report h4{border-top:1px solid #edf0f5;padding-top:16px;margin:16px 0 4px}.crew-report p{margin:6px 0;white-space:pre-wrap}
 #app .crew-launch{display:flex;align-items:center;justify-content:space-between;gap:14px;background:#f5f6ff;color:#43498f;border-radius:12px;padding:15px 18px;font-size:14px}
 .crew-launch small{display:block;margin-top:4px;color:#586482}.crew-launch button{white-space:nowrap}
+
+.crew-plan{padding:12px 0;border-top:1px solid #eceff5;color:#353d67;font-size:14px}
+.crew-plan summary{cursor:pointer;font-weight:600}.crew-plan details{margin:12px 0 6px 18px}.crew-plan p{white-space:pre-wrap;line-height:1.75;user-select:text}
+#app #crew-edit{display:block;width:100%;min-height:36vh;margin-top:14px;line-height:1.75;font-size:15px;padding:16px;resize:vertical;border:1px solid #929ad6;border-radius:10px}
+.crew-launch label{display:flex;align-items:center;gap:6px;font-size:13px;margin-top:9px}
+
+.crew-launch label{flex-wrap:wrap}.crew-launch input[type=datetime-local]{font:inherit;padding:5px 8px;border:1px solid #ccd3e6;border-radius:6px;color:inherit;background:white}
+.crew-list button{grid-template-columns:minmax(0,1fr)}.crew-list b{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.55;overflow-wrap:anywhere}
+.crew-list{max-height:none;min-height:0;overflow:auto;position:relative}.crew-grid{max-height:none}.crew-list:has(button:nth-child(8)){max-height:70vh}

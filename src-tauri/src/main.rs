@@ -3514,11 +3514,13 @@ fn model_terms(question: &str, state: &AppState) -> Vec<String> {
         "You extract local-file search keywords. Return only a comma-separated list of at most 6 Chinese or English keywords. User question: {question}"
     );
     let settings = runtime_settings(state);
-    let output = Command::new(runtime)
+    let mut command = Command::new(runtime);
+    let prompt = crew::configure_cli(&mut command, &prompt);
+    let output = command
         .arg("-m")
         .arg(model)
         .arg("-p")
-        .arg(prompt)
+        .arg(&prompt)
         .arg("-n")
         .arg("48")
         .arg("--temp")
@@ -3531,7 +3533,8 @@ fn model_terms(question: &str, state: &AppState) -> Vec<String> {
     output
         .ok()
         .filter(|result| result.status.success())
-        .map(|result| parse_model_terms(&String::from_utf8_lossy(&result.stdout)))
+        .and_then(|result| crew::clean(&String::from_utf8_lossy(&result.stdout), &prompt).ok())
+        .map(|answer| parse_model_terms(&answer))
         .filter(|terms| !terms.is_empty())
         .unwrap_or_else(|| extract_search_terms(question))
 }
@@ -3607,11 +3610,12 @@ fn local_agent_reply(
     );
     let settings = runtime_settings(state);
     let mut command = Command::new(runtime);
+    let prompt = crew::configure_cli(&mut command, &prompt);
     command
         .arg("-m")
         .arg(model)
         .arg("-p")
-        .arg(prompt)
+        .arg(&prompt)
         .arg("-n")
         .arg("360")
         .arg("--temp")
@@ -3652,10 +3656,14 @@ fn local_agent_reply(
     if !finished || !output.status.success() {
         return Ok(fallback);
     }
-    let answer = String::from_utf8_lossy(&stdout.join().unwrap_or_default())
-        .chars()
-        .take(12_000)
-        .collect::<String>();
+    let answer = crew::clean(
+        &String::from_utf8_lossy(&stdout.join().unwrap_or_default()),
+        &prompt,
+    )
+    .unwrap_or_default()
+    .chars()
+    .take(12_000)
+    .collect::<String>();
     if answer.trim().is_empty() {
         Ok(fallback)
     } else {
@@ -3743,11 +3751,12 @@ async fn run_local_agent_task(
     )?;
     let settings = runtime_settings(&state);
     let mut command = Command::new(runtime);
+    let prompt = crew::configure_cli(&mut command, &prepared.local_request_body);
     command
         .arg("-m")
         .arg(model)
         .arg("-p")
-        .arg(&prepared.local_request_body)
+        .arg(&prompt)
         .arg("-n")
         .arg("1400")
         .arg("--temp")
@@ -3835,7 +3844,8 @@ async fn run_local_agent_task(
             return Ok(current.run.clone());
         }
     };
-    let advice = String::from_utf8_lossy(&output.stdout)
+    let advice = crew::clean(&String::from_utf8_lossy(&output.stdout), &prompt)
+        .unwrap_or_default()
         .chars()
         .take(96_000)
         .collect::<String>();
@@ -9496,6 +9506,7 @@ fn main() {
             crew::enqueue_crew,
             crew::list_crew,
             crew::control_crew,
+            crew::edit_crew,
             run_local_agent_task,
             run_cloud_collaboration,
             cancel_agent_run,

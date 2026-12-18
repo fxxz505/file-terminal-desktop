@@ -424,19 +424,38 @@ test('local crew submits only reviewed sources and survives navigation',async({p
     const jobs=[];
     window.__TAURI_INTERNALS__.invoke=async(c,a)=>{
       if(c==='review_excerpts')return ['Ship Friday.'];
-      if(c==='enqueue_crew'){window.submitted=a;jobs.push({id:'a',goal:a.goal,phase:'writing',progress:'整理完成',updated:'12:00',report:''});return 'a';}
+      if(c==='enqueue_crew'){window.submitted=a;jobs.push({id:'a',revision:0,nodes:[{title:'核对时间',result:'周五'}],goal:a.goal,phase:'writing',progress:'整理完成',updated:'12:00',report:''});return 'a';}
       if(c==='list_crew')return jobs.map(j=>({...j}));
+      if(c==='edit_crew'){const j=jobs[0];j.original??=j.report;j.revision++;j.report=a.text??j.original;return;}
       if(c==='control_crew'){jobs[0].phase=a.action==='stop'?'stopped':'ready';jobs[0].report='## 分析草稿\n[1] <script>bad()</script>';return;}
       return old(c,a);
     };
   });
   await page.locator('#pack-build').click();await page.locator('#pack-goal').fill('整理发布时间');
-  await page.locator('[data-handoff]').click();await page.locator('#start-crew').click();
+  await page.locator('[data-handoff]').click();await page.locator('#crew-due').fill('2020-01-01T10:00');
+  await page.locator('#start-crew').click();
+  expect(await page.evaluate(()=>window.submitted)).toBeUndefined();
+  await page.locator('#crew-due').fill('');await page.locator('#crew-parallel').check();
+  await page.getByTestId('nav-tasks').click();await page.getByTestId('nav-assistant').click();
+  await expect(page.locator('#crew-parallel')).toBeChecked();
+  await page.locator('#start-crew').click();
   await expect(page.locator('.crew-steps .now')).toHaveText('生成草稿');
-  expect(await page.evaluate(()=>window.submitted)).toMatchObject({goal:'整理发布时间',files:[{id:'brief.md',excerpt:'Ship Friday.'}]});
+  expect(await page.evaluate(()=>window.submitted)).toMatchObject({parallel:true,goal:'整理发布时间',files:[{id:'brief.md',excerpt:'Ship Friday.'}]});
   await page.locator('[data-control=stop]').click();await page.getByTestId('nav-assistant').click();
   await page.getByTestId('nav-tasks').click();await page.locator('[data-control=retry]').click();
   await expect(page.locator('.crew-report')).toContainText('<script>bad()</script>');
   await expect(page.locator('.crew-report script')).toHaveCount(0);
+  await page.locator('.crew-plan>summary').click();
+  await expect(page.locator('.crew-plan details summary')).toContainText('核对时间');
+  const download=page.waitForEvent('download');
+  await page.locator('[data-control=export]').click();
+  expect((await download).suggestedFilename()).toMatch(/\.md$/);
+  await page.locator('[data-control=edit]').click();
+  await page.locator('#crew-edit').fill('已确认周五');
+  await page.locator('[data-control=save]').click();
+  await expect(page.locator('.crew-report')).toHaveText('已确认周五');
+  page.once('dialog',dialog=>dialog.accept());
+  await page.locator('[data-control=restore]').click();
+  await expect(page.locator('.crew-report')).toContainText('分析草稿');
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(980);
 });
