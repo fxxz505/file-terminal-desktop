@@ -9,6 +9,7 @@ import { check, type DownloadEvent, type Update } from '@tauri-apps/plugin-updat
 import { relaunch } from '@tauri-apps/plugin-process';
 import './styles.css';
 import './desktop.css';
+import './studio.css';
 
 type RuntimeStatus = { modelInstalled: boolean; runtimeInstalled: boolean; modelPath: string; activeModelName: string };
 type CloudPolicy = 'local_only' | 'cloud_allowed' | 'ask_each_time' | 'inherit';
@@ -160,15 +161,16 @@ let fontScale = Number(localStorage.getItem('file-terminal.font-scale') ?? '100'
 let executionPreference: ExecutionPreference = (localStorage.getItem('file-terminal.execution-preference') as ExecutionPreference) || 'automatic';
 
 const icon = (name: string) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${name}"/></svg>`;
-const folderArt = `<svg class="folder-art" viewBox="0 0 120 96" aria-hidden="true">
-  <path fill="#373EB2" d="M14 25q0-7 7-7h25l11 10h39q7 0 7 7v44H14Z"/>
-  <path fill="#bec7ff" d="M23 27 87 9l13 55-64 13Z"/>
-  <path fill="white" stroke="#c6cffb" d="m25 31 68-8 6 46-68 7Z"/>
-  <path fill="#636af0" d="M9 47q-1-6 6-6h91q7 0 5 7l-8 31q-1 5-7 5H23q-6 0-7-6Z"/>
-  <path fill="#5056dc" d="m16 78 93-33-7 34q-2 5-8 5H23q-6 0-7-6Z"/>
-  <path fill="white" d="m61 47 4 11 11 4-11 4-4 11-4-11-11-4 11-4Z"/>
-  <path fill="#747bff" d="m106 4 3 8 8 3-8 3-3 8-3-8-8-3 8-3Z"/>
-</svg>`;
+const folderArt = `<svg class="folder-art" viewBox="0 0 40 40" fill="none" aria-hidden="true">
+ <rect x="2" y="2" width="36" height="36" rx="11" fill="#242521"/><path d="M10 12h8l3 3h9v13H10z" fill="#ff7949"/><path d="M11 18l18-4 1 9-17 3z" fill="#fff9eb"/><path d="M8 19h24l-3 10H11z" fill="#ff6136"/></svg>`;
+const deskArt = `<svg class="desk-art" viewBox="0 0 300 154" fill="none" aria-hidden="true">
+ <defs><linearGradient id="cover" x2="0.18" y2="1"><stop stop-color="#ff9060"/><stop offset="1" stop-color="#ef5022"/></linearGradient></defs>
+ <ellipse cx="148" cy="138" rx="100" ry="5" fill="#e8ded1"/>
+ <path d="M75 125 63 46q-1-7 6-7h46l14 12h93q8 0 8 8l-6 70z" fill="#bf431e"/>
+ <g transform="rotate(-13 132 73)"><rect x="90" y="21" width="93" height="102" rx="5" fill="#f8e8d5" stroke="#dfd1bf"/><path stroke="#d1bba6" stroke-width="3" d="M102 34h33m-33 9h56"/></g>
+ <g transform="rotate(9 170 72)"><rect x="128" y="13" width="80" height="105" rx="5" fill="#fff" stroke="#dbd7cb"/><path stroke="#bbbdb5" stroke-width="3" d="M138 26h33m-33 10h57m-57 8h50m-50 8h42"/></g>
+ <path d="M76 66h153q9 0 7 9l-10 54q-1 7-10 7H86q-8 0-9-7l-9-54q-2-9 8-9" fill="url(#cover)"/><path d="M75 68h154" stroke="#ffb48a" stroke-width="2"/>
+ <path d="M90 84h33m-32 6h22" stroke="#fff4d7" stroke-width="3"/><path d="M248 23v18m-9-9h18M48 93v12m-6-6h12" stroke="#ef602e" stroke-width="2"/></svg>`;
 const icons = {
   plus: icon('M12 5v14M5 12h14'),
   arrow: icon('M12 20V4m-7 7 7-7 7 7'),
@@ -497,9 +499,9 @@ function assistantPanel() {
   const runFeedback = agentRun ? `<section class="agent-feedback"><div><b>任务进度</b></div>${taskPlan(agentRun)}<dl><div><dt>允许外发</dt><dd>${agentRun.sourceCount}</dd></div><div><dt>本地受限</dt><dd>${agentRun.restrictedSourceCount}</dd></div><div><dt>已脱敏</dt><dd>${agentRun.redactionCount}</dd></div></dl><p>${escapeHtml(agentRun.feedback)}</p>${sourceCitations(agentRun.sourceCitations)}${agentRun.route === 'cloud_needs_confirmation' ? `<details><summary>查看脱敏请求内容</summary><pre>${escapeHtml(agentRun.requestPreview)}</pre></details>` : ''}${agentRun.cloudAdvice && agentRun.status !== 'awaiting_choice' ? `<details open><summary>查看方案与不确定项</summary><p>${escapeHtml(agentRun.cloudAdvice.answer)}</p><p>${agentRun.cloudAdvice.uncertainties.map(escapeHtml).join('；')}</p></details>` : ''}${timeline ? `<details><summary>执行记录 · ${agentEvents.length}</summary>${timeline}</details>` : ''}<button class="quiet" id="load-agent-evidence">查看验收记录</button>${evidence}${taskControls}${workspaceAction ? `<pre class="workspace-action">${escapeHtml(workspaceAction.output)}${workspaceAction.writtenFiles.length ? `\n已写入：\n${workspaceAction.writtenFiles.map(escapeHtml).join('\n')}` : ''}</pre>` : ''}</section>` : '';
   const messages = conversationMessages.map(message => `<article class="chat-message ${message.role}"><header><b>${message.role === 'user' ? '你' : message.source === 'cloud' ? '云端 AI' : '本地 AI'}</b><span>${message.source === 'cloud' ? '云端' : '本地'}</span></header><p>${escapeHtml(message.parsedReply?.answer ?? message.content)}</p>${message.parsedReply?.steps.length ? `<ol>${message.parsedReply.steps.map(step => `<li>${escapeHtml(step)}</li>`).join('')}</ol>` : ''}${message.parsedReply?.codeBlocks ? `<small>包含 ${message.parsedReply.codeBlocks} 个代码块，仅展示，不会自动执行。</small>` : ''}</article>`).join('');
   const prompts = `<div class="prompt-list">
-    <button data-prompt="仅本地查找与以下主题相关的文件，列出引用和理由：">${icons.search}查找本地资料</button>
-    <button data-prompt="仅本地，使用已接入的图片制作可切换的 HTML 网页。">${icons.folder}制作图片画廊</button>
-    <button data-prompt="比较以下资料的差异，给出依据和待确认项，不要写入文件：">${icons.file}对比文档</button>
+    <button data-prompt="仅本地查找与以下主题相关的文件，列出引用和理由：">${icons.search}<span>查找本地资料<small>定位文件并列出依据</small></span></button>
+    <button data-prompt="仅本地，使用已接入的图片制作可切换的 HTML 网页。">${icons.folder}<span>制作图片画廊<small>用本机图片生成网页</small></span></button>
+    <button data-prompt="比较以下资料的差异，给出依据和待确认项，不要写入文件：">${icons.file}<span>对比文档<small>整理差异与待确认项</small></span></button>
     </div>`;
   const ruleList = sensitiveRules.map(rule => `<div class="rule-item"><label><input class="sensitive-rule-toggle" data-rule-id="${escapeHtml(rule.id)}" type="checkbox" ${rule.enabled ? 'checked' : ''}> <b>${escapeHtml(rule.name)}</b><small>${escapeHtml(rule.pattern)}</small></label><button class="quiet delete-sensitive-rule" data-rule-id="${escapeHtml(rule.id)}">删除</button></div>`).join('') || '<p>没有自定义规则；内置密钥、电话、邮件等脱敏始终有效。</p>';
   const governance = governanceExport ? `<pre class="governance-export">${escapeHtml(JSON.stringify(governanceExport, null, 2))}</pre>` : '';
@@ -512,7 +514,7 @@ function assistantPanel() {
   const fresh = !messages && !agentRun && !isWorking;
   return `<section class="assistant-shell ${fresh ? 'fresh' : ''}">
     <section class="assistant-main">
-      ${fresh ? `<section class="task-welcome">${folderArt}<h2>${attached?'基于所选资料提问':'想用这些资料做什么？'}</h2></section>` : ''}
+      ${fresh ? `<section class="task-welcome">${icons.spark}<h2>${attached?'基于所选资料提问':'今天想完成什么？'}</h2></section>` : ''}
       ${messages ? (agentRun?.status==='awaiting_choice' ? `<details><summary>查看对话</summary><section class="conversation-messages assistant-messages">${messages}</section></details>` : `<section class="conversation-messages assistant-messages">${messages}</section>`) : ''}
       ${runFeedback}
       <form id="ask-form" class="composer">
@@ -524,7 +526,7 @@ function assistantPanel() {
         </div>${taskStatus}
       </form>
       ${attached?`<div class="crew-launch"><div><b>本机后台协作</b><small>${status.modelInstalled&&status.runtimeInstalled?'并行整理摘录 → 撰写草稿 → 复核修订':'未配置模型 · 仅并行整理来源摘录'} · 不外发</small><label><input type="checkbox" id="crew-parallel"> 双路研究 · 用逗号分隔问题（占用更多内存）</label><label>预约启动 <input id="crew-due" type="datetime-local" aria-label="预约启动时间"> 留空立即排队</label></div><button class="primary" id="start-crew" ${isWorking?'disabled':''}>后台协作</button></div>`:''}
-      ${fresh && !attached ? prompts+`<button class="quiet" data-view="tasks">查看后台协作与报告 →</button>` : ''}
+      ${fresh && !attached ? prompts+`<button class="quiet" data-view="tasks">查看任务与报告 →</button>` : ''}
       <details ${attached?'hidden':''} class="destination" ${aiOutputTarget || aiOutputFolder ? 'open' : ''}><summary>AI 写入位置</summary>
         <section class="ai-output ai-output-primary"><div><span>${outputText}</span></div><button class="quiet" id="choose-ai-output">选择文件夹</button><button class="quiet" id="create-ai-workspace">新建工作区</button>${workspaceActions}</section>
       </details>
@@ -585,7 +587,7 @@ function workspacePanel() {
     ${inside?`<div class="drive-location"><span>${escapeHtml(displayPath(route[route.length-1].path))}</span><button class="quiet" id="pack-build" disabled>整理上下文</button><button class="quiet" id="drive-reveal">在资源管理器中打开</button></div>`:''}
     ${inside || folderRefs.length?`<div class="drive-head">${sort('name','名称')}${sort('type',inside?'类型':'索引状态')}<span class="policy">云端权限</span></div>
     <div class="imported-folders drive-list">${folderList()}</div><p id="library-empty" hidden>${inside&&!children.length?'此文件夹为空':'没有匹配的项目'}</p>`:
-    `<div class="drive-empty">${folderArt}<h2>从一个文件夹开始</h2><p>拖入文件夹，或从电脑中选择文件夹建立索引。原文件保留在原位置。</p><button class="primary" id="choose-folder">选择本机文件夹</button></div>`}
+    `<div class="drive-empty">${deskArt}<h2>从一个文件夹开始</h2><p>拖入文件夹，或选择电脑中的目录。原文件留在原处。</p><button class="primary" id="choose-folder">选择本机文件夹</button></div>`}
     <footer id="file-upload-drop"><span id="drive-count"></span><button class="quiet" id="pack-try">体验上下文包</button><span>拖入文件到这里，保存本机副本</span><button class="quiet" data-import-files>${icons.upload} 导入文件</button></footer>
   </section>`;
 }
@@ -661,12 +663,13 @@ function render() {
   const editor = metadataEditor && metadataEditorAction ? `<div class="metadata-editor-backdrop"><form class="metadata-editor" id="metadata-editor-form"><header><b>${metadataEditorAction === 'note' ? '编辑备注' : '编辑标签'}</b><button type="button" class="quiet" id="cancel-metadata-editor">取消</button></header><p>${escapeHtml(metadataEditor.name)}</p><label>${metadataEditorAction === 'note' ? '备注' : '标签（用逗号分隔）'}<input id="metadata-editor-value" autofocus maxlength="600" value="${escapeHtml(metadataEditorAction === 'note' ? metadataEditor.note : metadataEditor.tags.join(', '))}"></label><div><button type="submit" class="primary">保存</button></div></form></div>` : '';
   app.style.setProperty('--user-font-scale', `${fontScale / 100}`);
   const inspectorOpen = Boolean((activeView === 'assistant' && activeFolder) || preview);
+  app.classList.toggle('compact',localStorage.getItem('rail-collapsed')==='true');
   app.classList.toggle('inspector-open', inspectorOpen);
   app.classList.toggle('assistant-workbench', activeView === 'assistant');
   const expanded = [...app.querySelectorAll<HTMLDetailsElement>('details[open]')]
     .filter(item => item.matches('.filter-options, .advanced-search, .destination, .assistant-details > details'))
     .map(item => item.className || 'privacy-tools');
-  app.innerHTML = `<aside class="sidebar"><div class="brand">${folderArt}<span>资料终端</span></div><nav><button class="nav ${activeView === 'workspace' ? 'active' : ''}" data-testid="nav-workspace" data-view="workspace">${icons.folder}<span>资料空间</span></button><button class="nav ${activeView === 'search' ? 'active' : ''}" data-testid="nav-search" data-view="search">${icons.search}<span>本地搜索</span></button><button class="nav ${activeView === 'assistant' ? 'active' : ''}" data-testid="nav-assistant" data-view="assistant">${icons.spark}<span>AI 协作台</span></button><button class="nav ${activeView === 'tasks' ? 'active' : ''}" data-testid="nav-tasks" data-view="tasks">${glyph('M9 6h11M9 12h11M9 18h11M3 6l1 1 2-2M3 12l1 1 2-2M3 18l1 1 2-2')}<span>后台任务</span></button><button class="nav ${activeView === 'diagnostics' ? 'active' : ''}" data-testid="nav-diagnostics" data-view="diagnostics">${icons.file}<span>索引诊断</span></button></nav>${activeView === 'assistant' ? historyRail() : ''}<div class="sidebar-bottom"><button class="nav ${activeView === 'settings' ? 'active' : ''}" data-testid="nav-settings" data-view="settings">${icons.settings}<span>设置</span></button><button class="nav ${activeView === 'about' ? 'active' : ''}" data-testid="nav-about" data-view="about">${icons.info}<span>关于</span></button><div class="sidebar-foot"><span class="online-dot"></span><span>本地资料库</span></div></div></aside><main><header class="topbar"><div><strong>${page.title}</strong><span>${page.subtitle}</span></div><button id="quick-open" aria-keyshortcuts="Control+k">${icons.search}快速打开 <kbd>Ctrl K</kbd></button>${activeView==='workspace'||activeView==='assistant'?`<button class="import" id="import-folder">${icons.folder} 接入文件夹</button>`:''}</header><section class="canvas">${page.content}${error ? `<div class="error">${escapeHtml(error)}</div>` : ''}</section></main>${rightInspector()}${menu}${editor}`;
+  app.innerHTML = `<aside class="sidebar"><div class="brand">${folderArt}<span>资料终端</span></div><nav><button class="nav ${activeView === 'workspace' ? 'active' : ''}" data-testid="nav-workspace" data-view="workspace">${icons.folder}<span>资料空间</span></button><button class="nav ${activeView === 'search' ? 'active' : ''}" data-testid="nav-search" data-view="search">${icons.search}<span>本地搜索</span></button><button class="nav ${activeView === 'assistant' ? 'active' : ''}" data-testid="nav-assistant" data-view="assistant">${icons.spark}<span>AI 协作台</span></button><button class="nav ${activeView === 'tasks' ? 'active' : ''}" data-testid="nav-tasks" data-view="tasks">${glyph('M9 6h11M9 12h11M9 18h11M3 6l1 1 2-2M3 12l1 1 2-2M3 18l1 1 2-2')}<span>后台任务</span></button><button class="nav ${activeView === 'diagnostics' ? 'active' : ''}" data-testid="nav-diagnostics" data-view="diagnostics">${icons.file}<span>索引诊断</span></button></nav>${activeView === 'assistant' ? historyRail() : ''}<div class="sidebar-bottom"><button class="nav ${activeView === 'settings' ? 'active' : ''}" data-testid="nav-settings" data-view="settings">${icons.settings}<span>设置</span></button><button class="nav ${activeView === 'about' ? 'active' : ''}" data-testid="nav-about" data-view="about">${icons.info}<span>关于</span></button><div class="sidebar-foot"><span class="online-dot"></span><span>本地资料库</span></div></div></aside><main><header class="topbar"><button id="toggle-rail" aria-expanded="${!app.classList.contains('compact')}" aria-label="切换侧栏" title="切换侧栏">${glyph('M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1M9 4v16')}</button><div><strong>${page.title}</strong><span>${page.subtitle}</span></div><button id="quick-open" aria-keyshortcuts="Control+k">${icons.search}快速打开 <kbd>Ctrl K</kbd></button>${activeView==='workspace'||activeView==='assistant'?`<button class="import" id="import-folder">${icons.folder} 接入文件夹</button>`:''}</header><section class="canvas">${page.content}${error ? `<div class="error">${escapeHtml(error)}</div>` : ''}</section></main>${rightInspector()}${menu}${editor}`;
   for (const item of app.querySelectorAll<HTMLDetailsElement>('.filter-options, .advanced-search, .destination, .assistant-details > details')) {
     if (expanded.includes(item.className || 'privacy-tools')) item.open = true;
   }
@@ -1460,6 +1463,16 @@ document.addEventListener('keydown', event => {
 watchCrew(render);
 let dispatching=false;
 function bind() {
+  app.querySelectorAll<HTMLButtonElement>('.sidebar .nav').forEach(button=>{
+    button.title=button.textContent?.trim()??'';
+    button.setAttribute('aria-label',button.title);
+    if(button.classList.contains('active'))button.setAttribute('aria-current','page');
+  });
+  document.querySelector('#toggle-rail')?.addEventListener('click',event=>{
+    const compact=app.classList.toggle('compact');
+    (event.currentTarget as HTMLElement).setAttribute('aria-expanded',String(!compact));
+    localStorage.setItem('rail-collapsed',String(compact));
+  });
   const reviewedFiles=attachments.get(activeConversationId);
   const dueField=document.querySelector<HTMLInputElement>('#crew-due');
   const dualField=document.querySelector<HTMLInputElement>('#crew-parallel');

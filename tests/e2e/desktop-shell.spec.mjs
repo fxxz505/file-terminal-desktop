@@ -269,20 +269,20 @@ test('browse folders, navigate history and restore focus after preview on a lapt
   await expect(page.locator('.drive-item').first()).toBeFocused();
   await page.locator('[data-depth="0"]').click();
   await page.keyboard.press('Alt+ArrowLeft');
-  await expect(page.locator('[aria-current=page]')).toHaveText('设计');
+  await expect(page.locator('.crumbs [aria-current=page]')).toHaveText('设计');
   await page.keyboard.press('Alt+ArrowRight');
-  await expect(page.locator('[aria-current=page]')).toHaveText('我的资料');
+  await expect(page.locator('.crumbs [aria-current=page]')).toHaveText('我的资料');
   await page.keyboard.press('Alt+ArrowLeft');
-  await expect(page.locator('[aria-current=page]')).toHaveText('设计');
+  await expect(page.locator('.crumbs [aria-current=page]')).toHaveText('设计');
   await page.keyboard.press('Alt+ArrowUp');
-  await expect(page.locator('[aria-current=page]')).toHaveText('项目');
+  await expect(page.locator('.crumbs [aria-current=page]')).toHaveText('项目');
   await page.getByTestId('nav-settings').click();
   await page.locator('[data-pref=local]').click();
   await expect(page.locator('#register-local-model')).toBeVisible();
   await page.locator('[data-pref=cloud]').click();
   await expect(page.locator('.cloud-provider-settings')).toBeVisible();
   await page.getByTestId('nav-workspace').click();
-  await expect(page.locator('[aria-current=page]')).toHaveText('项目');
+  await expect(page.locator('.crumbs [aria-current=page]')).toHaveText('项目');
   await expect(page.locator('.right-inspector.is-open')).toHaveCount(0);
 });
 
@@ -308,7 +308,7 @@ test('folder selection imports immediately and late directory reads cannot reope
   await page.evaluate(()=>window.finishDirectory());
   await expect(page.locator('#question')).toBeVisible();
   await page.getByTestId('nav-workspace').click();
-  await expect(page.locator('[aria-current=page]')).toHaveText('我的资料');
+  await expect(page.locator('.crumbs [aria-current=page]')).toHaveText('我的资料');
 });
 
 test('context pack checks policy again before showing the exact clipboard payload',async({page,context})=>{
@@ -488,4 +488,23 @@ test('local crew submits only reviewed sources and survives navigation',async({p
   await expect(page.locator('[data-control=merge-peer]')).toHaveCount(0);
   await expect(page.locator('[data-control=copy-peer]')).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(980);
+});
+
+test('compact rail preserves drafts and remembers the layout',async({page})=>{
+  await page.setViewportSize({width:980,height:680});
+  await page.getByTestId('nav-assistant').click();
+  await page.locator('#question').fill('我的项目');
+  const toggle=page.getByRole('button',{name:'切换侧栏'});
+  await toggle.click();
+  await expect(page.locator('#question')).toHaveValue('我的项目');
+  expect((await page.locator('.sidebar').boundingBox()).width).toBeLessThan(90);
+  await page.locator('.prompt-list button').first().click();
+  await expect(page.locator('#question')).toHaveValue(/仅本地查找[\s\S]*我的项目/);
+  await expect(page.locator('#question')).toBeFocused();
+  await page.reload();
+  await expect(toggle).toHaveAttribute('aria-expanded','false');
+  await page.getByRole('button',{name:'后台任务',exact:true}).click();
+  await expect(page.getByTestId('nav-tasks')).toHaveAttribute('aria-current','page');
+  await toggle.click();
+  await expect(page.locator('.brand span')).toBeVisible();
 });
