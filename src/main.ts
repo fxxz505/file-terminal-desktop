@@ -63,6 +63,7 @@ type View = 'workspace' | 'search' | 'assistant' | 'tasks' | 'diagnostics' | 'se
 const app = document.querySelector<HTMLDivElement>('#app')!;
 let status: RuntimeStatus = { modelInstalled: false, runtimeInstalled: false, modelPath: '', activeModelName: '默认模型' };
 let results: Result[] = [];
+let agentResults: Result[] = [];
 let folderRefs: FolderRef[] = [];
 let activeFolder: FolderRef | null = null;
 let browserPath: string | null = null;
@@ -74,6 +75,7 @@ let error = '';
 let isWorking = false;
 let activeView: View = 'workspace';
 let searchQuery = '';
+let searchDraft: Record<string,string> = {};
 let updateVersion = '';
 let updateProgress: DownloadProgress | null = null;
 let updateCheckState: UpdateCheckState = 'idle';
@@ -186,8 +188,8 @@ function stateChip(ready: boolean, waiting: string, readyText: string) { return 
 function cloudPolicyLabel(policy: CloudPolicy) { return ({ local_only: '云端：禁止上传', cloud_allowed: '云端：允许上传', ask_each_time: '云端：每次询问', inherit: '云端：禁止上传' } as const)[policy]; }
 function metadataLine(tags: string[], policy: CloudPolicy) { return `<div class="metadata-line"><span>${tags.length ? `标签：${tags.map(escapeHtml).join('，')}` : '标签：无'}</span><b class="cloud-policy ${policy}">${cloudPolicyLabel(policy)}</b></div>`; }
 
-function resultRows(empty: string) {
-  return results.length ? `<div class="results">${results.map(result => `<button class="result preview-file metadata-target" data-target-type="item" data-target-id="${escapeHtml(result.id)}" data-note="${escapeHtml(result.note)}" data-tags="${escapeHtml(JSON.stringify(result.tags))}" data-cloud-policy="${result.cloudPolicy}" data-name="${escapeHtml(result.name)}" data-path="${escapeHtml(result.path)}"><span>${result.itemType === 'folder' ? icons.folder : icons.file}</span><b>${escapeHtml(result.name)}</b><small>${escapeHtml(result.displayPath)}</small><em>匹配 ${result.score}</em><i class="index-state ${escapeHtml(result.contentStatus)}">${escapeHtml(result.contentStatus === 'indexed' ? '已索引正文' : result.contentStatus === 'failed' ? `提取失败${result.contentReasonCode ? `：${result.contentReasonCode}` : ''}` : '只索引元数据')}</i>${metadataLine(result.tags, result.cloudPolicy)}</button>`).join('')}</div>` : `<div class="result-placeholder">${empty}</div>`;
+function resultRows(empty: string, items = results) {
+  return items.length ? `<div class="results">${items.map(result => `<button class="result preview-file metadata-target" data-target-type="item" data-target-id="${escapeHtml(result.id)}" data-note="${escapeHtml(result.note)}" data-tags="${escapeHtml(JSON.stringify(result.tags))}" data-cloud-policy="${result.cloudPolicy}" data-name="${escapeHtml(result.name)}" data-path="${escapeHtml(result.path)}"><span>${result.itemType === 'folder' ? icons.folder : icons.file}</span><b>${escapeHtml(result.name)}</b><small>${escapeHtml(result.displayPath)}</small><em>匹配 ${result.score}</em><i class="index-state ${escapeHtml(result.contentStatus)}">${escapeHtml(result.contentStatus === 'indexed' ? '已索引正文' : result.contentStatus === 'failed' ? `提取失败${result.contentReasonCode ? `：${result.contentReasonCode}` : ''}` : '只索引元数据')}</i>${metadataLine(result.tags, result.cloudPolicy)}</button>`).join('')}</div>` : `<div class="result-placeholder">${empty}</div>`;
 }
 
 function diagnosticsPage() {
@@ -269,7 +271,7 @@ function searchPanel() {
 }
 
 function conversationPage() {
-  const history = conversations.length ? conversations.map(conversation => `<div class="conversation-row"><button class="conversation-item ${conversation.id === activeConversationId ? 'active' : ''}" data-conversation-id="${escapeHtml(conversation.id)}"><b>${escapeHtml(conversation.title)}</b><small>${escapeHtml(conversation.updatedAt)}</small></button><button class="quiet danger delete-conversation" data-conversation-id="${escapeHtml(conversation.id)}" aria-label="删除对话">删除</button></div>`).join('') : '<div class="conversation-empty"><b>还没有保存的对话</b><span>开始提问后，对话会自动保存在本机。</span></div>';
+  const history = conversations.length ? conversations.map(conversation => `<div class="conversation-row"><button class="conversation-item ${conversation.id === activeConversationId ? 'active' : ''}" data-conversation-id="${escapeHtml(conversation.id)}"><b>${escapeHtml(conversation.title)}</b><small>${drafts.has(conversation.id) ? '草稿 · ' : ''}${escapeHtml(conversation.updatedAt.slice(5,16))}</small></button><button class="quiet danger delete-conversation" data-conversation-id="${escapeHtml(conversation.id)}" aria-label="删除对话">删除</button></div>`).join('') : '<div class="conversation-empty"><b>还没有保存的对话</b><span>开始提问后，对话会自动保存在本机。</span></div>';
   const messages = conversationMessages.length ? conversationMessages.map(message => `<article class="chat-message ${escapeHtml(message.role)}"><header><b>${message.role === 'user' ? '你' : message.source === 'cloud' ? '云端 AI' : '本地 AI'}</b><span>${escapeHtml(message.createdAt)}</span></header><p>${escapeHtml(message.parsedReply?.answer ?? message.content)}</p>${message.parsedReply?.steps.length ? `<ol>${message.parsedReply.steps.map(step => `<li>${escapeHtml(step)}</li>`).join('')}</ol>` : ''}</article>`).join('') : '<p class="chat-empty">选择一段对话，或在“AI 助手”中开始新任务。</p>';
   return `<section class="single-panel panel"><header><div><small>LOCAL HISTORY</small><h2>AI 对话</h2></div><button class="quiet" data-view="assistant">开始新对话</button></header><div class="conversation-page"><section class="conversation-layout standalone"><aside class="conversation-history"><header><b>本机对话记录</b><small>${conversations.length} 段</small></header>${history}</aside><section class="conversation-messages"><header><div><b>对话内容</b><span>本地与云端回答均以文本保存在本机</span></div></header>${messages}</section></section></div></section>`;
 }
@@ -382,7 +384,25 @@ type TaskCard = { id: string; question: string; status: string; updatedAt: strin
 let taskCards: TaskCard[] = [];
 let taskMode = false;
 let shareHistory = false;
+// Drafts never leave this webview. Consent to share history is not a draft field.
+const drafts = new Map<string | null, string>();
 let draftQuestion = '';
+let historyQuery = '';
+let pendingOnly = false;
+let libraryQuery = '';
+const pendingStates = new Set(['awaiting_approval','awaiting_confirmation','approved','awaiting_local_execution','needs_cloud_assistance','interrupted','check_failed','review_failed','cloud_failed','failed']);
+function updateDraft(text: string) {
+  draftQuestion = text;
+  if (text) drafts.set(activeConversationId, text);
+  else drafts.delete(activeConversationId);
+}
+function switchThread(id: string | null) {
+  activeConversationId = id;
+  draftQuestion = drafts.get(id) ?? '';
+  shareHistory = false;
+  conversationMessages = [];
+}
+
 const taskLabels: Record<string,string> = {
   local_complete: '本地已完成', cloud_complete: '云端已回答', running_local: '本地分析中', running_cloud: '云端处理中',
   needs_cloud_assistance: '等待协作', awaiting_confirmation: '等待外发确认', awaiting_approval: '待审阅文件', approved: '待写入',
@@ -401,25 +421,30 @@ function taskPlan(run: AgentRun) {
 }
 function resetTask() {
   shareHistory=false;
-  agentRun = null; agentEvents = []; agentEvidenceReport = null; workspaceAction = null; error = ''; results = [];
+  agentRun = null; agentEvents = []; agentEvidenceReport = null; workspaceAction = null; error = ''; agentResults = [];
 }
 async function showTask(id: string) {
   if (isWorking) return;
-  resetTask(); aiOutputTarget = null; isWorking = true; draftQuestion = ''; render();
+  isWorking = true; render();
   try {
     const run = await invoke<AgentRun>('open_task_card', { input: { runId: id } });
-    aiOutputTarget = await invoke<AiOutputTarget|null>('task_workspace',{input:{runId:id}});
-    activeConversationId = run.conversationId ?? null;
+    const target = await invoke<AiOutputTarget|null>('task_workspace',{input:{runId:id}});
+    resetTask(); aiOutputTarget = target; switchThread(run.conversationId ?? null);
     agentEvents = await invoke<AgentEvent[]>('list_agent_events', { input: { runId: id } });
     await loadConversationHistory();
-    agentRun = run; results=run.matches ?? [];
+    agentRun = run; agentResults=run.matches ?? [];
   } catch (reason) { error = String(reason); } finally { isWorking = false; render(); }
 }
 async function refreshCards() { taskCards = await invoke<TaskCard[]>('list_task_cards') ?? []; }
 function historyRail() {
-  const history = conversations.map(conversation => `<div class="conversation-row"><button class="conversation-item ${conversation.id === activeConversationId ? 'active' : ''}" data-conversation-id="${escapeHtml(conversation.id)}"><b>${escapeHtml(conversation.title)}</b><small>${escapeHtml(conversation.updatedAt)}</small></button><button class="quiet delete-conversation" data-conversation-id="${escapeHtml(conversation.id)}">删除</button></div>`).join('') || '<p>暂无保存的对话。</p>';
-  const cards = taskCards.map(card => `<button class="task-card ${card.id === agentRun?.id ? 'selected' : ''}" data-card="${escapeHtml(card.id)}" ${isWorking ? 'disabled' : ''}><b>${escapeHtml(card.question)}</b><small>${taskLabel(card.status)} · ${escapeHtml(card.updatedAt.slice(5,16))} UTC</small></button>`).join('') || '<p>提交任务后，可从这里继续审阅。</p>';
-  return `<aside class="assistant-history" aria-label="本机对话"><button class="assistant-history-new" data-new-conversation="true">${icons.plus}<span>新建对话</span></button><div class="assistant-history-section"><button class="quiet" data-history="chat" aria-pressed="${!taskMode}">对话</button><button class="quiet" data-history="tasks" aria-pressed="${taskMode}">最近任务</button></div><div class="assistant-history-list">${taskMode ? cards : history}</div><div class="assistant-history-foot"><span class="online-dot"></span><span>对话仅保存在本机</span></div></aside>`;
+  const recent = taskCards.map(card => agentRun && card.id === agentRun.id ? {...card, status:agentRun.status} : card);
+  const pending = recent.filter(card => pendingStates.has(card.status)).length;
+  const history = conversations.map(conversation => `<div class="conversation-row"><button class="conversation-item ${conversation.id === activeConversationId ? 'active' : ''}" data-conversation-id="${escapeHtml(conversation.id)}"><b>${escapeHtml(conversation.title)}</b><small>${drafts.has(conversation.id) ? '草稿 · ' : ''}${escapeHtml(conversation.updatedAt.slice(5,16))}</small></button><button class="quiet delete-conversation" data-conversation-id="${escapeHtml(conversation.id)}">删除</button></div>`).join('') || '<p>暂无保存的对话。</p>';
+  const cards = recent.map(card => `<button data-pending="${pendingStates.has(card.status)}" class="task-card ${card.id === agentRun?.id ? 'selected' : ''}" data-card="${escapeHtml(card.id)}" ${isWorking ? 'disabled' : ''}><b>${escapeHtml(card.question)}</b><small>${taskLabel(card.status)} · ${escapeHtml(card.updatedAt.slice(5,16))} UTC</small></button>`).join('') || '<p>提交任务后，可从这里继续审阅。</p>';
+  return `<aside class="assistant-history" aria-label="本机对话"><button class="assistant-history-new" data-new-conversation="true">${icons.plus}<span>新建对话</span></button><div class="assistant-history-section"><button class="quiet" data-history="chat" aria-pressed="${!taskMode}">对话</button><button class="quiet" data-history="tasks" aria-pressed="${taskMode}">最近任务</button></div>
+    <input type="search" id="history-filter" aria-label="筛选历史" placeholder="${taskMode ? '搜索最近任务' : '搜索对话'}" value="${escapeHtml(historyQuery)}">
+    ${taskMode ? `<label class="pending-filter"><input id="pending-only" type="checkbox" ${pendingOnly ? 'checked' : ''}>只看待处理 (${pending})</label>` : ''}
+    <div class="assistant-history-list">${taskMode ? cards : history}<p id="history-empty" hidden>没有匹配的记录</p></div><div class="assistant-history-foot"><span class="online-dot"></span><span>对话仅保存在本机</span></div></aside>`;
 }
 
 function assistantPanel() {
@@ -458,7 +483,7 @@ function assistantPanel() {
       ${messages ? `<section class="conversation-messages assistant-messages">${messages}</section>` : ''}
       ${runFeedback}
       <form id="ask-form" class="composer">
-        <textarea id="question" aria-label="你想完成什么？" rows="3" maxlength="2000" placeholder="描述任务，或输入要查找的资料…"></textarea>
+        <textarea ${isWorking ? 'readonly' : ''} id="question" aria-label="你想完成什么？" rows="3" maxlength="2000" placeholder="描述任务，或输入要查找的资料…"></textarea>
         <div class="compose-tools">${assistantModelChoice()}
           ${executionPreference!=='local' ? `<label class="share-history"><input type="checkbox" id="share-history" ${shareHistory?'checked':''}>附带最近 6 条提问</label>`:''}
           <button ${isWorking ? 'disabled' : ''} type="submit" title="发送 (Ctrl + Enter)" aria-label="${taskButtonLabel}">${icons.arrow}</button>
@@ -469,7 +494,7 @@ function assistantPanel() {
         <section class="ai-output ai-output-primary"><div><span>${outputText}</span></div><button class="quiet" id="choose-ai-output">选择文件夹</button><button class="quiet" id="create-ai-workspace">新建工作区</button>${workspaceActions}</section>
       </details>
     </section>
-    <section class="assistant-details"><details ${rulesWarning || governance || backup ? 'open' : ''}><summary>敏感规则与本地数据治理</summary><section class="sensitive-rules"><header><div><b>本地敏感规则</b><span>规则仅在准备云端请求时生效；无匹配的规则会阻止外发。</span></div></header>${rulesWarning}<form id="sensitive-rule-form"><input id="sensitive-rule-name" maxlength="80" placeholder="规则名称，例如：客户编号"><input id="sensitive-rule-pattern" maxlength="500" placeholder="正则表达式，例如：CLIENT-[0-9]+"><button class="quiet" type="submit">添加规则</button></form>${ruleList}</section><section class="governance-controls"><b>本地数据治理</b><span>导出不包含 API Key、云端原始请求或原始受限资料。</span><div class="control-cluster"><button class="quiet" id="create-encrypted-backup">创建加密备份</button><button class="quiet" id="restore-encrypted-backup">选择加密备份恢复</button><button class="quiet" id="scan-sensitive-index">生成敏感扫描报告</button><button class="quiet" id="load-metadata-audit">查看元数据审计</button><button class="quiet" id="export-local-governance">导出治理摘要</button><button class="quiet danger" id="clear-local-data" data-clear-scope="conversations">清理对话</button><button class="quiet danger" id="clear-local-data" data-clear-scope="audit">清理审计</button><button class="quiet danger" id="clear-local-data" data-clear-scope="rules">清理规则</button></div>${backup}${sensitiveReport}${auditReport}${governance}</section></details></section>${results.length && !fresh ? resultRows('受限资料不会外发。') : ''}</section>`;
+    <section class="assistant-details"><details ${rulesWarning || governance || backup ? 'open' : ''}><summary>敏感规则与本地数据治理</summary><section class="sensitive-rules"><header><div><b>本地敏感规则</b><span>规则仅在准备云端请求时生效；无匹配的规则会阻止外发。</span></div></header>${rulesWarning}<form id="sensitive-rule-form"><input id="sensitive-rule-name" maxlength="80" placeholder="规则名称，例如：客户编号"><input id="sensitive-rule-pattern" maxlength="500" placeholder="正则表达式，例如：CLIENT-[0-9]+"><button class="quiet" type="submit">添加规则</button></form>${ruleList}</section><section class="governance-controls"><b>本地数据治理</b><span>导出不包含 API Key、云端原始请求或原始受限资料。</span><div class="control-cluster"><button class="quiet" id="create-encrypted-backup">创建加密备份</button><button class="quiet" id="restore-encrypted-backup">选择加密备份恢复</button><button class="quiet" id="scan-sensitive-index">生成敏感扫描报告</button><button class="quiet" id="load-metadata-audit">查看元数据审计</button><button class="quiet" id="export-local-governance">导出治理摘要</button><button class="quiet danger" id="clear-local-data" data-clear-scope="conversations">清理对话</button><button class="quiet danger" id="clear-local-data" data-clear-scope="audit">清理审计</button><button class="quiet danger" id="clear-local-data" data-clear-scope="rules">清理规则</button></div>${backup}${sensitiveReport}${auditReport}${governance}</section></details></section>${agentResults.length && !fresh ? resultRows('受限资料不会外发。', agentResults) : ''}</section>`;
 }
 
 function folderList() {
@@ -490,8 +515,9 @@ function workspacePanel() {
   const models = localModels.map(model => `<div class="model-row"><button class="model-item ${model.active ? 'active' : ''}" data-local-model-id="${escapeHtml(model.id)}"><b>${escapeHtml(model.displayName)}</b><small>${escapeHtml(displayPath(model.path))}</small>${model.active ? '<em>当前使用</em>' : ''}</button><button class="quiet danger delete-local-model" data-delete-local-model-id="${escapeHtml(model.id)}">移除记录</button></div>`).join('');
   const folderActions = folderRefs.length ? `<div class="folder-index-actions">${folderRefs.map(folder => `<button class="quiet" data-refresh-folder-id="${escapeHtml(folder.id)}">刷新：${escapeHtml(folder.name)}</button>`).join('')}</div>` : '';
   return `<section class="workspace-view">
-    <div class="library-title"><h1>我的资料</h1><button class="quiet" id="refresh">刷新状态</button></div>
-    ${folderList()}${folderActions}
+    <div class="library-title"><h1>我的资料</h1>
+      ${folderRefs.length ? `<input type="search" id="library-filter" aria-label="筛选文件夹" placeholder="名称、路径、标签或备注" value="${escapeHtml(libraryQuery)}">` : ''}<button class="quiet" id="refresh">刷新状态</button></div>
+    ${folderList()}${folderActions}<p id="library-empty" hidden>没有匹配的文件夹，请更换关键词。</p>
     <section class="intake ${folderRefs.length ? 'compact' : ''}">
       <div class="drop-target">${folderArt}<div><h2>拖入文件夹</h2><p>在原位置建立索引，保留目录结构。</p>
         <button class="primary" id="choose-folder">选择本机文件夹</button></div></div>
@@ -544,6 +570,11 @@ function render() {
     document.querySelector('#open-recovery-directory')?.addEventListener('click', () => invoke('reveal_recovery_data_directory').catch(reason => { error = String(reason); render(); }));
     return;
   }
+  const focused = document.activeElement;
+  const cursor = (focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement) &&
+    ['question','library-filter','history-filter','search-question','search-filter'].includes(focused.id)
+    ? { id:focused.id, start:focused.selectionStart, end:focused.selectionEnd, scroll:focused.scrollTop } : null;
+  const listScroll = app.querySelector('.assistant-history-list')?.scrollTop;
   const pages: Record<View, { title: string; subtitle: string; content: string }> = {
     workspace: { title: '资料空间', subtitle: '原文件留在原位置 · 索引存于本机', content: workspacePanel() },
     search: { title: '本地搜索', subtitle: '按名称、路径、备注和标签查询', content: searchPanel() },
@@ -563,13 +594,23 @@ function render() {
   const expanded = [...app.querySelectorAll<HTMLDetailsElement>('details[open]')]
     .filter(item => item.matches('.advanced-search, .destination, .assistant-details > details'))
     .map(item => item.className || 'privacy-tools');
-  app.innerHTML = `<aside class="sidebar"><div class="brand">${folderArt}<span>资料终端</span></div><nav><button class="nav ${activeView === 'workspace' ? 'active' : ''}" data-testid="nav-workspace" data-view="workspace">${icons.folder}<span>资料空间</span></button><button class="nav ${activeView === 'search' ? 'active' : ''}" data-testid="nav-search" data-view="search">${icons.search}<span>本地搜索</span></button><button class="nav ${activeView === 'assistant' ? 'active' : ''}" data-testid="nav-assistant" data-view="assistant">${icons.spark}<span>AI 协作台</span></button><button class="nav ${activeView === 'diagnostics' ? 'active' : ''}" data-testid="nav-diagnostics" data-view="diagnostics">${icons.file}<span>索引诊断</span></button></nav>${activeView === 'assistant' ? historyRail() : ''}<div class="sidebar-bottom"><button class="nav ${activeView === 'settings' ? 'active' : ''}" data-testid="nav-settings" data-view="settings">${icons.settings}<span>设置</span></button><button class="nav ${activeView === 'about' ? 'active' : ''}" data-testid="nav-about" data-view="about">${icons.info}<span>关于</span></button><div class="sidebar-foot"><span class="online-dot"></span><span>本地资料库</span></div></div></aside><main><header class="topbar"><div><strong>${page.title}</strong><span>${page.subtitle}</span></div><button class="import" id="import-folder">${icons.folder} 接入文件夹</button></header><section class="canvas">${page.content}${error ? `<div class="error">${escapeHtml(error)}</div>` : ''}</section></main>${rightInspector()}${menu}${editor}`;
+  app.innerHTML = `<aside class="sidebar"><div class="brand">${folderArt}<span>资料终端</span></div><nav><button class="nav ${activeView === 'workspace' ? 'active' : ''}" data-testid="nav-workspace" data-view="workspace">${icons.folder}<span>资料空间</span></button><button class="nav ${activeView === 'search' ? 'active' : ''}" data-testid="nav-search" data-view="search">${icons.search}<span>本地搜索</span></button><button class="nav ${activeView === 'assistant' ? 'active' : ''}" data-testid="nav-assistant" data-view="assistant">${icons.spark}<span>AI 协作台</span></button><button class="nav ${activeView === 'diagnostics' ? 'active' : ''}" data-testid="nav-diagnostics" data-view="diagnostics">${icons.file}<span>索引诊断</span></button></nav>${activeView === 'assistant' ? historyRail() : ''}<div class="sidebar-bottom"><button class="nav ${activeView === 'settings' ? 'active' : ''}" data-testid="nav-settings" data-view="settings">${icons.settings}<span>设置</span></button><button class="nav ${activeView === 'about' ? 'active' : ''}" data-testid="nav-about" data-view="about">${icons.info}<span>关于</span></button><div class="sidebar-foot"><span class="online-dot"></span><span>本地资料库</span></div></div></aside><main><header class="topbar"><div><strong>${page.title}</strong><span>${page.subtitle}</span></div><button id="quick-open" aria-keyshortcuts="Control+k">${icons.search}快速打开 <kbd>Ctrl K</kbd></button><button class="import" id="import-folder">${icons.folder} 接入文件夹</button></header><section class="canvas">${page.content}${error ? `<div class="error">${escapeHtml(error)}</div>` : ''}</section></main>${rightInspector()}${menu}${editor}`;
   for (const item of app.querySelectorAll<HTMLDetailsElement>('.advanced-search, .destination, .assistant-details > details')) {
     if (expanded.includes(item.className || 'privacy-tools')) item.open = true;
   }
   restoreCloudDraftToDom();
   setupCloudProviderForm();
   bind();
+  const list = app.querySelector('.assistant-history-list');
+  if (list && listScroll) list.scrollTop = listScroll;
+  if (cursor && !metadataEditor && !contextTarget) {
+    const input = document.getElementById(cursor.id) as HTMLInputElement | HTMLTextAreaElement | null;
+    if (input && !input.readOnly) {
+      input.focus({preventScroll:true});
+      input.setSelectionRange(cursor.start, cursor.end);
+      input.scrollTop = cursor.scroll;
+    }
+  }
 }
 
 async function refreshStatus() { [status, folderRefs, cloudConfig, cloudProviders, conversations, sensitiveRules, localModels, agentPreferences, privacyStatus, recoveryNotice, indexJobs, runtimeSettings, embeddingModels, mediaTasks, mediaSettings, localTools, managedDownloadResources, downloadTasks, folderWatchStatuses] = await Promise.all([invoke<RuntimeStatus>('get_runtime_status'), invoke<FolderRef[]>('list_folder_refs'), invoke<CloudProviderConfig | null>('get_cloud_provider_config'), invoke<CloudProviderConfig[]>('list_cloud_providers'), invoke<Conversation[]>('list_conversations'), invoke<SensitiveRule[]>('list_sensitive_rules'), invoke<LocalModel[]>('list_local_models'), invoke<AgentPreferences>('get_agent_preferences'), invoke<PrivacyStatus>('get_privacy_status'), invoke<string | null>('get_startup_recovery_notice'), invoke<IndexJob[]>('list_index_jobs'), invoke<RuntimeSettings>('get_runtime_settings'), invoke<EmbeddingModel[]>('list_embedding_models'), invoke<MediaTask[]>('list_media_tasks'), invoke<MediaSettings>('get_media_settings'), invoke<LocalToolStatus>('get_local_tool_status'), invoke<ManagedDownloadResource[]>('list_managed_download_resources'), invoke<DownloadTask[]>('list_download_tasks'), invoke<FolderWatchStatus[]>('list_folder_watch_status')]); if (!cloudDraft.providerId && !cloudDraft.displayName && !cloudDraft.baseUrl && !cloudDraft.model) { cloudDraft = cloudDraftFromConfig(cloudConfig); cloudOriginalProviderId = cloudConfig?.providerId ?? null; } render(); }
@@ -723,7 +764,7 @@ async function editMetadata(action: string) {
 function updateMetadataOptimistically(target: MetadataTarget, patch: Pick<MetadataTarget, 'note' | 'tags'>) {
   const apply = <T extends { id: string; note: string; tags: string[] }>(items: T[]) => items.map(item => item.id === target.targetId ? { ...item, ...patch } : item);
   if (target.targetType === 'folder') folderRefs = apply(folderRefs);
-  else { results = apply(results); folderEntries = apply(folderEntries); }
+  else { results = apply(results); agentResults = apply(agentResults); folderEntries = apply(folderEntries); }
 }
 
 async function saveMetadataEditor(event: SubmitEvent) {
@@ -743,13 +784,13 @@ function applyMetadataPolicyOptimistically(target: MetadataTarget, policy: Cloud
   const previousPolicy = target.cloudPolicy;
   const apply = <T extends { id: string; cloudPolicy: CloudPolicy }>(items: T[]) => items.map(item => item.id === target.targetId ? { ...item, cloudPolicy: policy } : item);
   if (target.targetType === 'folder') folderRefs = apply(folderRefs);
-  else { results = apply(results); folderEntries = apply(folderEntries); }
+  else { results = apply(results); agentResults = apply(agentResults); folderEntries = apply(folderEntries); }
   if (activeFolder?.id === target.targetId && target.targetType === 'folder') activeFolder = { ...activeFolder, cloudPolicy: policy };
   render();
   invoke('update_metadata', { input: { targetType: target.targetType, targetId: target.targetId, cloudPolicy: policy } }).catch(reason => {
     const revert = <T extends { id: string; cloudPolicy: CloudPolicy }>(items: T[]) => items.map(item => item.id === target.targetId ? { ...item, cloudPolicy: previousPolicy } : item);
     if (target.targetType === 'folder') folderRefs = revert(folderRefs);
-    else { results = revert(results); folderEntries = revert(folderEntries); }
+    else { results = revert(results); agentResults = revert(agentResults); folderEntries = revert(folderEntries); }
     if (activeFolder?.id === target.targetId && target.targetType === 'folder') activeFolder = { ...activeFolder, cloudPolicy: previousPolicy };
     error = `云端权限未保存：${String(reason)}`;
     render();
@@ -805,6 +846,7 @@ function clearSearchResults() {
 }
 
 function resetSearch() {
+  searchDraft = {};
   searchQuery = searchFilter = searchFolderFilter = searchTypeFilter = '';
   searchMode = 'fts';
   clearSearchResults();
@@ -862,10 +904,10 @@ async function loadAgentEvidenceReport() { if (!agentRun) return; isWorking = tr
 async function ask(question: string) {
   if (isWorking) return;
   const includeHistory = shareHistory; shareHistory=false;
-  resetTask(); draftQuestion = ''; isWorking = true; render();
+  resetTask(); updateDraft(''); isWorking = true; render();
   try {
     agentRun=await invoke<AgentRun>('prepare_agent_run',{input:{question,conversationId:activeConversationId,executionPreference,includeHistory}});
-    results=agentRun.matches ?? [];
+    agentResults=agentRun.matches ?? [];
     activeConversationId = agentRun.conversationId ?? activeConversationId;
     await loadConversationHistory();
     if (agentRun.status === 'awaiting_local_execution') {
@@ -880,7 +922,7 @@ async function ask(question: string) {
     }
     await loadConversationHistory();
     agentEvents = await invoke<AgentEvent[]>('list_agent_events', { input: { runId: agentRun.id } });
-  } catch (reason) { error = String(reason); if (!agentRun) draftQuestion = question; } finally { isWorking = false; render(); }
+  } catch (reason) { error = String(reason); if (!agentRun) updateDraft(question); } finally { isWorking = false; render(); }
 }
 async function loadConversationHistory() { await refreshCards(); conversations = await invoke<Conversation[]>('list_conversations'); if (activeConversationId) conversationMessages = await invoke<ConversationMessage[]>('list_conversation_messages', { input: { conversationId: activeConversationId } }); }
 function cloudProbeInput() {
@@ -957,7 +999,14 @@ async function fetchCloudModels() {
   finally { isWorking = false; render(); }
 }
 async function selectCloudProvider(providerId: string) { cloudConfig = providerId ? await invoke<CloudProviderConfig>('select_cloud_provider', { input: { providerId } }) : null; cloudOriginalProviderId = cloudConfig?.providerId ?? null; cloudDraft = cloudDraftFromConfig(cloudConfig); cloudModels = []; cloudConnectionStatus = ''; formWarning = null; if (cloudConfig) cloudProviders = await invoke<CloudProviderConfig[]>('list_cloud_providers'); render(); }
-async function openConversation(conversationId: string) { if (isWorking) return; resetTask(); draftQuestion = ''; aiOutputTarget = null; activeConversationId = conversationId; conversationMessages = await invoke<ConversationMessage[]>('list_conversation_messages', { input: { conversationId } }); render(); }
+async function openConversation(conversationId: string) {
+  if (isWorking) return;
+  isWorking = true; render();
+  try {
+    const messages = await invoke<ConversationMessage[]>('list_conversation_messages', { input: { conversationId } });
+    resetTask(); aiOutputTarget = null; switchThread(conversationId); conversationMessages = messages;
+  } finally { isWorking = false; render(); }
+}
 async function autoApplyLowRiskAdvice() {
   if (!agentRun || !aiOutputTarget || !agentPreferences.autoApplyLowRisk || agentRun.status !== 'awaiting_approval') return;
   try {
@@ -996,7 +1045,7 @@ async function installLocalTool(tool: string) { if (!window.confirm('将调用 W
 async function runWorkspaceCheck() { if (!aiOutputTarget) return; const command = document.querySelector<HTMLSelectElement>('#workspace-check-command')?.value ?? 'npm run build'; isWorking = true; error = ''; workspaceAction = null; render(); try { workspaceAction = await invoke<WorkspaceActionResult>('run_workspace_check', { input: { workspaceId: aiOutputTarget.workspaceId, command, runId: agentRun?.id } }); if (agentRun) { agentRun = { ...agentRun, status: workspaceAction.status }; agentEvents = await invoke<AgentEvent[]>('list_agent_events', { input: { runId: agentRun.id } }); } } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
 async function autoRepairAgentRun() { if (!agentRun || !aiOutputTarget) return; const command = document.querySelector<HTMLSelectElement>('#workspace-check-command')?.value ?? 'npm run build'; isWorking = true; error = ''; workspaceAction = null; render(); try { workspaceAction = await invoke<WorkspaceActionResult>('auto_repair_agent_run', { input: { runId: agentRun.id, workspaceId: aiOutputTarget.workspaceId, command } }); agentRun = { ...agentRun, status: workspaceAction.status, feedback: workspaceAction.status === 'repair_complete' ? '自动最小修复已通过固定检查。' : '自动最小修复后检查仍失败，已停止自动循环。' }; agentEvents = await invoke<AgentEvent[]>('list_agent_events', { input: { runId: agentRun.id } }); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
 async function retryAgentRun() { if (!agentRun) return; isWorking = true; error = ''; render(); try { if (agentRun.status === 'needs_cloud_assistance' && agentRun.route === 'cloud_auto') { await ensureAiWorkspace(); await sendCurrentRun(false); await autoApplyLowRiskAdvice(); } else { agentRun = await invoke<AgentRun>('retry_agent_run', { input: { runId: agentRun.id } }); if (agentRun.route === 'cloud_auto') { await ensureAiWorkspace(); await sendCurrentRun(false); await autoApplyLowRiskAdvice(); } } agentEvents = await invoke<AgentEvent[]>('list_agent_events', { input: { runId: agentRun.id } }); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
-async function deleteConversation(conversationId: string) { if (!window.confirm('删除该本地对话记录？此操作无法撤销。')) return; isWorking = true; error = ''; render(); try { await invoke('delete_conversation', { input: { conversationId } }); if (activeConversationId === conversationId) { resetTask(); aiOutputTarget=null; activeConversationId = null; conversationMessages = []; } await loadConversationHistory(); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
+async function deleteConversation(conversationId: string) { if (!window.confirm('删除该本地对话记录？此操作无法撤销。')) return; isWorking = true; error = ''; render(); try { await invoke('delete_conversation', { input: { conversationId } }); drafts.delete(conversationId); if (activeConversationId === conversationId) { resetTask(); aiOutputTarget=null; switchThread(null); } await loadConversationHistory(); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
 async function deleteCloudProvider() { if (!cloudConfig || !window.confirm(`删除供应商“${cloudConfig.displayName}”及其 Windows 凭据？`)) return; isWorking = true; error = ''; render(); try { await invoke('delete_cloud_provider', { input: { providerId: cloudConfig.providerId } }); cloudConfig = null; cloudOriginalProviderId = null; cloudDraft = cloudDraftFromConfig(null); cloudModels = []; cloudProviders = await invoke<CloudProviderConfig[]>('list_cloud_providers'); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
 async function saveSensitiveRule(event: SubmitEvent) { event.preventDefault(); const name = document.querySelector<HTMLInputElement>('#sensitive-rule-name')?.value.trim() ?? ''; const pattern = document.querySelector<HTMLInputElement>('#sensitive-rule-pattern')?.value.trim() ?? ''; isWorking = true; error = ''; formWarning = null; render(); try { await invoke<SensitiveRule>('save_sensitive_rule', { input: { name, pattern, enabled: true } }); sensitiveRules = await invoke<SensitiveRule[]>('list_sensitive_rules'); } catch (reason) { formWarning = { target: 'rules', message: String(reason) }; } finally { isWorking = false; render(); } }
 async function updateSensitiveRule(rule: SensitiveRule, enabled: boolean) { isWorking = true; error = ''; render(); try { await invoke<SensitiveRule>('save_sensitive_rule', { input: { id: rule.id, name: rule.name, pattern: rule.pattern, enabled } }); sensitiveRules = await invoke<SensitiveRule[]>('list_sensitive_rules'); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
@@ -1006,7 +1055,7 @@ async function createEncryptedBackup() { isWorking = true; error = ''; render();
 async function restoreEncryptedBackup() { const selected = await open({ multiple: false, directory: false, filters: [{ name: '资料终端加密备份', extensions: ['ftbackup'] }], title: '选择加密备份' }); if (!selected || Array.isArray(selected)) return; isWorking = true; error = ''; render(); try { const result = await invoke<{ message: string }>('stage_encrypted_restore', { input: { path: selected } }); window.alert(result.message); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
 async function scanSensitiveIndex() { isWorking = true; error = ''; render(); try { sensitiveFindings = await invoke<SensitiveFinding[]>('scan_sensitive_index'); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
 async function loadMetadataAudit() { isWorking = true; error = ''; render(); try { auditEntries = await invoke<MetadataAuditEntry[]>('list_metadata_audit', { input: { limit: 100 } }); } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
-async function clearLocalData(scope: string) { if (!window.confirm('此操作只清理选定的本地记录，不能撤销。确定继续吗？')) return; isWorking = true; error = ''; render(); try { await invoke('clear_local_data', { input: { scope } }); await refreshStatus(); governanceExport = null; if (scope === 'conversations') { activeConversationId = null; conversationMessages = []; } } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
+async function clearLocalData(scope: string) { if (!window.confirm('此操作只清理选定的本地记录，不能撤销。确定继续吗？')) return; isWorking = true; error = ''; render(); try { await invoke('clear_local_data', { input: { scope } }); await refreshStatus(); governanceExport = null; if (scope === 'conversations') { drafts.clear(); resetTask(); switchThread(null); taskCards=[]; aiOutputTarget=null; historyQuery=''; } } catch (reason) { error = String(reason); } finally { isWorking = false; render(); } }
 async function loadPreview(path: string) { if (!path) return; isWorking = true; error = ''; render(); try { preview = await invoke<FilePreview>('preview_file', { path }); } catch (reason) { error = `无法预览文件：${String(reason)}`; } finally { isWorking = false; render(); } }
 async function convertOfficePreview() { if (!preview) return; isWorking = true; error = ''; render(); try { preview = await invoke<FilePreview>('convert_office_preview', { path: preview.path }); } catch (reason) { error = `无法生成高保真预览：${String(reason)}`; } finally { isWorking = false; render(); } }
 async function revealPreview() { if (!preview) return; try { await invoke('reveal_in_explorer', { path: preview.path }); } catch (reason) { error = `无法打开资源管理器：${String(reason)}`; render(); } }
@@ -1085,7 +1134,120 @@ async function installUpdate() {
     render();
   }
 }
+function bindFilters() {
+  const library = document.querySelector<HTMLInputElement>('#library-filter');
+  const history = document.querySelector<HTMLInputElement>('#history-filter');
+  const pending = document.querySelector<HTMLInputElement>('#pending-only');
+  function filter() {
+    const query = (library ?? history)?.value.trim().toLowerCase() ?? '';
+    if (library) {
+      libraryQuery = library.value;
+      const ids = new Set(folderRefs.filter(folder => [folder.name, folder.displayPath, folder.note, ...folder.tags]
+        .some(value => value.toLowerCase().includes(query))).map(folder => folder.id));
+      document.querySelectorAll<HTMLElement>('.folder-reference-row').forEach(row => {
+        row.hidden = !ids.has(row.querySelector<HTMLElement>('.folder-ref')!.dataset.folderId!);
+      });
+      document.querySelectorAll<HTMLElement>('[data-refresh-folder-id]').forEach(button => {
+        button.hidden = !ids.has(button.dataset.refreshFolderId!);
+      });
+      document.querySelector<HTMLElement>('#library-empty')!.hidden = ids.size > 0;
+    }
+    if (history) {
+      historyQuery = history.value;
+      if (pending) pendingOnly = pending.checked;
+      const rows = document.querySelectorAll<HTMLElement>('.assistant-history-list :is(.conversation-row, .task-card)');
+      let shown = 0;
+      rows.forEach(row => {
+        row.hidden = Boolean(pending?.checked && row.dataset.pending !== 'true') || !row.textContent?.toLowerCase().includes(query);
+        if (!row.hidden) shown++;
+      });
+      document.querySelector<HTMLElement>('#history-empty')!.hidden = !rows.length || shown > 0;
+    }
+  }
+  library?.addEventListener('input', filter);
+  history?.addEventListener('input', filter);
+  pending?.addEventListener('change', filter);
+  filter();
+}
+function openLauncher() {
+  if (metadataEditor || startupMode?.recoveryRequired || document.querySelector('dialog[open]')) return;
+  const dialog = document.createElement('dialog');
+  dialog.id = 'launcher';
+  dialog.setAttribute('aria-label', '快速打开');
+  dialog.innerHTML = `<label>${icons.search}<input type="search" autofocus placeholder="搜索页面、文件夹或最近的 AI 任务" aria-label="快速打开" aria-controls="quick-results"><kbd>Esc</kbd></label>
+    <div id="quick-results" role="listbox"></div><footer>↑ ↓ 选择　 Enter 打开　 Esc 关闭</footer>`;
+  document.body.append(dialog);
+  const input = dialog.querySelector('input')!;
+  const list = dialog.querySelector<HTMLElement>('#quick-results')!;
+  type Entry = { name:string; detail:string; run:()=>void };
+  const views: [View,string][] = [['workspace','资料空间'],['search','本地搜索'],['assistant','AI 协作台'],['tasks','后台任务'],['diagnostics','索引诊断'],['settings','设置'],['about','关于']];
+  const entries: Entry[] = views.map(([view,name])=>({name, detail:'页面', run:()=>{
+    activeView = view; render();
+    if (view === 'search') document.querySelector<HTMLInputElement>('#search-question')?.focus();
+    if (view === 'tasks') refreshBackgroundTasks().catch(showTaskError);
+    if (view === 'diagnostics') refreshDiagnostics().catch(showTaskError);
+  }}));
+  for (const folder of folderRefs) entries.push({name:folder.name,detail:folder.displayPath,run:()=>{
+    activeView='workspace'; browserHistory=[]; preview=null;
+    openFolder(folder.id).catch(showTaskError);
+  }});
+  let index = 0;
+  let matches: Entry[] = [];
+  function select(next:number) {
+    if (!matches.length) return;
+    index = (next + matches.length) % matches.length;
+    const option = list.children[index];
+    for (const row of list.children) row.setAttribute('aria-selected',String(row === option));
+    input.setAttribute('aria-activedescendant',option.id);
+    option.scrollIntoView({block:'nearest'});
+  }
+  function draw(keepIndex = false) {
+    const term = input.value.trim().toLowerCase();
+    matches = entries.filter(item=>[item.name,item.detail].some(value=>value.toLowerCase().includes(term)));
+    input.removeAttribute('aria-activedescendant');
+    list.innerHTML = matches.map((item,i)=>`<button type="button" role="option" id="quick-${i}" tabindex="-1"><b>${escapeHtml(item.name)}</b><small>${escapeHtml(item.detail)}</small></button>`).join('') || '<p>没有匹配项</p>';
+    select(keepIndex ? index : 0);
+  }
+  function choose(i:number) {
+    if (matches[i]) { dialog.close(); matches[i].run(); }
+  }
+  list.onclick = event => {
+    const row = (event.target as Element).closest('button');
+    if (row) choose(Array.from(list.children).indexOf(row));
+  };
+  input.oninput = () => draw();
+  input.onkeydown = event => {
+    if (event.isComposing) return;
+    if (event.key === 'Escape') { event.preventDefault(); dialog.close(); return; }
+    if (event.key === 'Enter') choose(index);
+    if (['ArrowUp','ArrowDown'].includes(event.key)) {
+      event.preventDefault(); select(index + (event.key === 'ArrowDown' ? 1 : -1));
+    }
+  };
+  dialog.onclose = () => dialog.remove();
+  dialog.onclick = event => { if (event.target === dialog) dialog.close(); };
+  dialog.showModal(); draw();
+  if (!isWorking) invoke<TaskCard[]>('list_task_cards').then(cards=>{
+    if (!dialog.open) return;
+    for (const card of cards ?? []) entries.push({name:card.question,detail:taskLabels[card.status] ?? card.status,run:()=>{
+      if (isWorking) return;
+      activeView='assistant'; taskMode=true; historyQuery=''; pendingOnly=false; void showTask(card.id);
+    }});
+    draw(true);
+  }).catch(()=>{ dialog.querySelector('footer')!.textContent='暂时无法读取最近任务，仍可打开页面和文件夹'; });
+}
+document.addEventListener('keydown', event => {
+  if (event.ctrlKey && event.key.toLowerCase()==='k' && !event.isComposing) {
+    event.preventDefault(); openLauncher();
+  }
+});
 function bind() {
+  document.querySelector('#quick-open')?.addEventListener('click',openLauncher);
+  bindFilters();
+  document.querySelectorAll<HTMLInputElement | HTMLSelectElement>('#search-form input, #search-form select').forEach(field => {
+    if (field.id in searchDraft) field.value = searchDraft[field.id];
+    field.addEventListener('input', () => { searchDraft[field.id] = field.value; });
+  });
   document.querySelectorAll<HTMLElement>('.metadata-target').forEach(element => element.addEventListener('contextmenu', event => {
     const target = metadataTarget(element); if (!target) return;
     event.preventDefault(); contextTarget = target; contextPosition = { x: event.clientX, y: event.clientY }; render();
@@ -1181,26 +1343,30 @@ function bind() {
   document.querySelector<HTMLSelectElement>('#assistant-model-choice')?.addEventListener('change', event => selectAssistantModel((event.target as HTMLSelectElement).value).catch(reason => { error = `无法切换模型：${String(reason)}`; render(); }));
   document.querySelector('[data-new-conversation]')?.addEventListener('click', () => {
     if (isWorking) return;
-    resetTask(); activeConversationId=null; conversationMessages=[]; aiOutputTarget=null; draftQuestion=''; render();
+    resetTask(); switchThread(null); aiOutputTarget=null; render(); document.querySelector<HTMLTextAreaElement>('#question')?.focus();
   });
   document.querySelector<HTMLInputElement>('#share-history')?.addEventListener('change',event=>{shareHistory=(event.target as HTMLInputElement).checked;});
   const composer = document.querySelector<HTMLTextAreaElement>('#question');
   if (composer) {
     composer.value=draftQuestion;
-    composer.addEventListener('input',()=>{draftQuestion=composer.value});
+    composer.addEventListener('input',()=>{updateDraft(composer.value)});
     composer.addEventListener('keydown',event=>{if(event.key==='Enter' && (event.ctrlKey||event.metaKey) && !event.isComposing){event.preventDefault(); composer.form?.requestSubmit();}});
   }
   document.querySelectorAll<HTMLButtonElement>('[data-history]').forEach(btn=>btn.onclick=async()=>{
-    taskMode=btn.dataset.history==='tasks';
+    taskMode=btn.dataset.history==='tasks'; historyQuery='';
     try { if(taskMode) await refreshCards(); } catch(reason){error=String(reason);} render();
   });
   document.querySelectorAll<HTMLButtonElement>('[data-card]').forEach(btn=>btn.onclick=()=>showTask(btn.dataset.card!));
   document.querySelector('#reuse-request')?.addEventListener('click',()=>{
     const card=taskCards.find(c=>c.id===agentRun?.id); if(!card)return;
-    resetTask(); draftQuestion=card.question; render(); document.querySelector<HTMLTextAreaElement>('#question')?.focus();
+    if (draftQuestion && !window.confirm('用原任务替换当前草稿？')) return;
+    resetTask(); updateDraft(card.question); render(); document.querySelector<HTMLTextAreaElement>('#question')?.focus();
   });
   document.querySelectorAll<HTMLButtonElement>('[data-prompt]').forEach(btn=>btn.onclick=()=>{
-    if(!composer)return; composer.value=draftQuestion=btn.dataset.prompt!; composer.focus();
+    if (!composer) return;
+    const text = [btn.dataset.prompt, composer.value].filter(Boolean).join('\n');
+    if (text.length > composer.maxLength) { composer.focus(); return; }
+    updateDraft(text); composer.value = text; composer.focus();
   });
   document.querySelector<HTMLFormElement>('#cloud-provider-form')?.addEventListener('submit', saveCloudProvider);
   document.querySelector('#test-cloud-connection')?.addEventListener('click', testCloudConnection);

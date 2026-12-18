@@ -114,3 +114,39 @@ body, #app { background:white; color:var(--ink); font:14px/1.55 'Segoe UI','Micr
 .advanced-search { padding:12px 0; color:var(--muted); }
 .advanced-search summary { cursor:pointer; }
 #app .search-page .result-placeholder { font-size:14px; color:var(--muted); }
+
+#app [hidden] { display:none !important; }
+#app :is(#library-filter,#history-filter) { min-width:0; width:100%; padding:8px 11px; border:1px solid #dfe2eb; border-radius:9px; background:white; color:var(--ink); font-size:14px; }
+#app #library-filter { width:min(42%,320px); margin:0 12px 0 auto; }
+#app .pending-filter { display:flex; gap:6px; align-items:center; font-size:13px; color:var(--muted); }
+#app .assistant-history { min-height:245px; gap:9px; }
+#app .assistant-history-list :is(.task-card,.conversation-item) b { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+#app .assistant-history-list :is(.task-card,.conversation-item) { min-width:0; overflow:hidden; }
+#app .assistant-history .conversation-row { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; }
+#app .assistant-history .delete-conversation { background:none; border:none; color:var(--muted); padding:3px; }
+#app .assistant-history .delete-conversation:hover { color:#af2338; }
+#app .assistant-history .task-card[data-pending=true] small { color:#924c11; }
+@media(max-height:760px) {
+  #app .sidebar { padding-block:12px; }
+  .sidebar .brand { margin-bottom:12px; }
+  #app .nav { min-height:36px; }
+  #app .assistant-history { margin-top:10px; padding-top:10px; }
+  .sidebar .sidebar-bottom { padding-top:8px; }
+}
+#quick-open, #launcher label { display:flex; align-items:center; gap:8px; background:white; color:var(--muted); }
+#quick-open { margin:0 14px 0 auto; border:1px solid var(--line); border-radius:9px; padding:7px 10px; }
+#quick-open svg,#launcher svg { width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:1.8; }
+#quick-open kbd,#launcher kbd { background:var(--rail); font:12px 'Segoe UI'; border-radius:5px; padding:2px 6px; }
+#launcher { margin:13vh auto auto; width:min(620px,85vw); padding:0; border:0; border-radius:18px; color:var(--ink); box-shadow:0 22px 85px #17203330; }
+#launcher::backdrop { background:#19233144; }
+#launcher label { padding:16px 20px; border-bottom:1px solid var(--line); }
+#launcher input { font:16px 'Microsoft YaHei UI',sans-serif; flex:1; border:0; outline:none; padding:6px; }
+#quick-results { max-height:51vh; padding:8px; overflow:auto; }
+#quick-results button { display:flex; align-items:center; gap:18px; width:100%; background:white; border:none; border-radius:9px; padding:13px 16px; text-align:left; color:inherit; cursor:pointer; }
+#quick-results button:hover { background:var(--rail); }
+#quick-results [aria-selected=true] { background:var(--tint); color:#343aa9; }
+#quick-results :is(b,small) { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+#quick-results b { font-size:15px; font-weight:500; }
+#quick-results small { margin-left:auto; max-width:50%; font-size:13px; color:var(--muted); }
+#launcher footer,#quick-results p { padding:12px 22px; color:var(--muted); font-size:13px; }
+#launcher footer { background:var(--rail); }

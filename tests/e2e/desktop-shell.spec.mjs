@@ -174,3 +174,68 @@ test('desktop composer remains readable and reachable on a laptop',async({page})
     await expect(page.locator('.topbar .import')).toBeInViewport();
   }
 });
+
+test('switching threads restores private drafts without carrying share consent or clearing search results', async ({page}) => {
+  await page.evaluate(() => {
+    const original = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (command,args) => {
+      if (command === 'list_conversations') return ['合同','设计'].map(id=>({id,title:id,updatedAt:'2026-12-01 10:00'}));
+      if (command === 'list_conversation_messages') return [];
+      if (command === 'list_task_cards') return ['awaiting_confirmation','local_complete','failed'].map((status,i)=>({id:String(i),question:['合同摘要','合同检查','设计稿'][i],status,updatedAt:'2026-12-01 10:00'}));
+      return original(command,args);
+    };
+  });
+  await page.locator('#refresh').click();
+  await page.getByTestId('nav-search').click();
+  await page.locator('#search-question').fill('资料');
+  await page.locator('#search-question').press('Enter');
+  await expect(page.locator('.result > b')).toHaveText('资料0');
+  await page.getByTestId('nav-assistant').click();
+  const input = page.locator('#question');
+  await input.fill('暂存');
+  await page.locator('.conversation-item').first().click();
+  await expect(input).toHaveValue('');
+  await input.fill('合同草稿');
+  await page.locator('#share-history').check();
+  await page.locator('.conversation-item').last().click();
+  await expect(input).toHaveValue('');
+  await expect(page.locator('#share-history')).not.toBeChecked();
+  await page.locator('#history-filter').fill('合同');
+  await page.locator('.conversation-item:visible').click();
+  await expect(input).toHaveValue('合同草稿');
+  await page.locator('[data-new-conversation]').click();
+  await expect(input).toHaveValue('暂存');
+  await page.locator('[data-history=tasks]').click();
+  await page.locator('#pending-only').check();
+  await expect(page.locator('.task-card:visible')).toHaveCount(2);
+  await page.locator('#history-filter').fill('合同');
+  await expect(page.locator('.task-card:visible')).toContainText('合同摘要');
+  await page.getByTestId('nav-search').click();
+  await expect(page.locator('.result > b')).toHaveText('资料0');
+});
+
+test('filter folders by note and jump to search with the keyboard', async ({page})=>{
+  await page.evaluate(()=>{
+    const original=window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke=async(command,args)=>command==='list_folder_refs'
+      ? ['设计稿','交付包'].map((name,i)=>({id:String(i),name,displayPath:`D:/${name}`,tags:[],note:i?'上线':'初稿',itemCount:10,cloudPolicy:'local_only'}))
+      : original(command,args);
+  });
+  await page.locator('#refresh').click();
+  await page.locator('#library-filter').fill('上线');
+  await expect(page.locator('.folder-reference-row:visible')).toHaveCount(1);
+  await expect(page.locator('[data-refresh-folder-id]:visible')).toContainText('交付包');
+  await page.keyboard.press('Control+k');
+  await expect(page.locator('#launcher input')).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.locator('#quick-results [aria-selected=true]')).toContainText('本地搜索');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#search-question')).toBeFocused();
+  await page.locator('#search-question').fill('保留搜索草稿');
+  await page.locator('#quick-open').click();
+  await page.locator('#launcher input').fill('设计稿');
+  await expect(page.locator('#quick-results button')).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#launcher')).toHaveCount(0);
+  await expect(page.locator('#search-question')).toHaveValue('保留搜索草稿');
+});
